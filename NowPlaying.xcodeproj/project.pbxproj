@@ -6,14 +6,72 @@
 	objectVersion = 77;
 	objects = {
 
+/* Begin PBXBuildFile section */
+		3A53EC1A2FC4FFF600F8C5AB /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3A53EC162FC4FFF600F8C5AB /* AppDelegate.swift */; };
+		3A53EC1B2FC4FFF600F8C5AB /* MusicPoller.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3A53EC182FC4FFF600F8C5AB /* MusicPoller.swift */; };
+		3A53EC1C2FC4FFF600F8C5AB /* NowPlayingApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3A53EC192FC4FFF600F8C5AB /* NowPlayingApp.swift */; };
+		3A53EC262FC5088B00F8C5AB /* WidgetKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 3A53EC252FC5088B00F8C5AB /* WidgetKit.framework */; };
+		3A53EC282FC5088B00F8C5AB /* SwiftUI.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 3A53EC272FC5088B00F8C5AB /* SwiftUI.framework */; };
+		3A53EC352FC5088B00F8C5AB /* NowPlayingWidgetExtension.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 3A53EC232FC5088B00F8C5AB /* NowPlayingWidgetExtension.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		3AFF00022FC5088B00F8C5AB /* AppIntents.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 3AFF00012FC5088B00F8C5AB /* AppIntents.framework */; };
+		3AFF00032FC5088B00F8C5AB /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3AFF00042FC5088B00F8C5AB /* SettingsView.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		3A53EC332FC5088B00F8C5AB /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 3A53EC002FC4FFAC00F8C5AB /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 3A53EC222FC5088B00F8C5AB;
+			remoteInfo = NowPlayingWidgetExtension;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		3A53EC362FC5088B00F8C5AB /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				3A53EC352FC5088B00F8C5AB /* NowPlayingWidgetExtension.appex in Embed Foundation Extensions */,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
 /* Begin PBXFileReference section */
 		3A53EC082FC4FFAC00F8C5AB /* NowPlaying.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = NowPlaying.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		3A53EC162FC4FFF600F8C5AB /* AppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppDelegate.swift; sourceTree = "<group>"; };
+		3A53EC182FC4FFF600F8C5AB /* MusicPoller.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MusicPoller.swift; sourceTree = "<group>"; };
+		3A53EC192FC4FFF600F8C5AB /* NowPlayingApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NowPlayingApp.swift; sourceTree = "<group>"; };
+		3AFF00042FC5088B00F8C5AB /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
+		3AFF00052FC5088B00F8C5AB /* NowPlaying-Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "NowPlaying-Info.plist"; sourceTree = "<group>"; };
+		3A53EC1E2FC4FFF800F8C5AB /* NowPlaying-Bridging-Header.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "NowPlaying-Bridging-Header.h"; sourceTree = "<group>"; };
+		3A53EC232FC5088B00F8C5AB /* NowPlayingWidgetExtension.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = NowPlayingWidgetExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		3A53EC252FC5088B00F8C5AB /* WidgetKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = WidgetKit.framework; path = System/Library/Frameworks/WidgetKit.framework; sourceTree = SDKROOT; };
+		3A53EC272FC5088B00F8C5AB /* SwiftUI.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = SwiftUI.framework; path = System/Library/Frameworks/SwiftUI.framework; sourceTree = SDKROOT; };
+		3AFF00012FC5088B00F8C5AB /* AppIntents.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = AppIntents.framework; path = System/Library/Frameworks/AppIntents.framework; sourceTree = SDKROOT; };
 /* End PBXFileReference section */
 
+/* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
+		3A53EC392FC5088B00F8C5AB /* Exceptions for "NowPlayingWidget" folder in "NowPlayingWidgetExtension" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				Info.plist,
+			);
+			target = 3A53EC222FC5088B00F8C5AB /* NowPlayingWidgetExtension */;
+		};
+/* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
+
 /* Begin PBXFileSystemSynchronizedRootGroup section */
-		3A53EC0A2FC4FFAC00F8C5AB /* NowPlaying */ = {
+		3A53EC292FC5088B00F8C5AB /* NowPlayingWidget */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
-			path = NowPlaying;
+			exceptions = (
+				3A53EC392FC5088B00F8C5AB /* Exceptions for "NowPlayingWidget" folder in "NowPlayingWidgetExtension" target */,
+			);
+			path = NowPlayingWidget;
 			sourceTree = "<group>";
 		};
 /* End PBXFileSystemSynchronizedRootGroup section */
@@ -26,14 +84,31 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		3A53EC202FC5088B00F8C5AB /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				3AFF00022FC5088B00F8C5AB /* AppIntents.framework in Frameworks */,
+				3A53EC262FC5088B00F8C5AB /* WidgetKit.framework in Frameworks */,
+				3A53EC282FC5088B00F8C5AB /* SwiftUI.framework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
 		3A53EBFF2FC4FFAC00F8C5AB = {
 			isa = PBXGroup;
 			children = (
-				3A53EC0A2FC4FFAC00F8C5AB /* NowPlaying */,
+				3A53EC162FC4FFF600F8C5AB /* AppDelegate.swift */,
+				3A53EC182FC4FFF600F8C5AB /* MusicPoller.swift */,
+				3A53EC192FC4FFF600F8C5AB /* NowPlayingApp.swift */,
+				3AFF00042FC5088B00F8C5AB /* SettingsView.swift */,
+				3AFF00052FC5088B00F8C5AB /* NowPlaying-Info.plist */,
+				3A53EC292FC5088B00F8C5AB /* NowPlayingWidget */,
+				3A53EC242FC5088B00F8C5AB /* Frameworks */,
 				3A53EC092FC4FFAC00F8C5AB /* Products */,
+				3A53EC1E2FC4FFF800F8C5AB /* NowPlaying-Bridging-Header.h */,
 			);
 			sourceTree = "<group>";
 		};
@@ -41,8 +116,19 @@
 			isa = PBXGroup;
 			children = (
 				3A53EC082FC4FFAC00F8C5AB /* NowPlaying.app */,
+				3A53EC232FC5088B00F8C5AB /* NowPlayingWidgetExtension.appex */,
 			);
 			name = Products;
+			sourceTree = "<group>";
+		};
+		3A53EC242FC5088B00F8C5AB /* Frameworks */ = {
+			isa = PBXGroup;
+			children = (
+				3AFF00012FC5088B00F8C5AB /* AppIntents.framework */,
+				3A53EC252FC5088B00F8C5AB /* WidgetKit.framework */,
+				3A53EC272FC5088B00F8C5AB /* SwiftUI.framework */,
+			);
+			name = Frameworks;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -55,13 +141,12 @@
 				3A53EC042FC4FFAC00F8C5AB /* Sources */,
 				3A53EC052FC4FFAC00F8C5AB /* Frameworks */,
 				3A53EC062FC4FFAC00F8C5AB /* Resources */,
+				3A53EC362FC5088B00F8C5AB /* Embed Foundation Extensions */,
 			);
 			buildRules = (
 			);
 			dependencies = (
-			);
-			fileSystemSynchronizedGroups = (
-				3A53EC0A2FC4FFAC00F8C5AB /* NowPlaying */,
+				3A53EC342FC5088B00F8C5AB /* PBXTargetDependency */,
 			);
 			name = NowPlaying;
 			packageProductDependencies = (
@@ -69,6 +154,28 @@
 			productName = NowPlaying;
 			productReference = 3A53EC082FC4FFAC00F8C5AB /* NowPlaying.app */;
 			productType = "com.apple.product-type.application";
+		};
+		3A53EC222FC5088B00F8C5AB /* NowPlayingWidgetExtension */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 3A53EC3A2FC5088B00F8C5AB /* Build configuration list for PBXNativeTarget "NowPlayingWidgetExtension" */;
+			buildPhases = (
+				3A53EC1F2FC5088B00F8C5AB /* Sources */,
+				3A53EC202FC5088B00F8C5AB /* Frameworks */,
+				3A53EC212FC5088B00F8C5AB /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				3A53EC292FC5088B00F8C5AB /* NowPlayingWidget */,
+			);
+			name = NowPlayingWidgetExtension;
+			packageProductDependencies = (
+			);
+			productName = NowPlayingWidgetExtension;
+			productReference = 3A53EC232FC5088B00F8C5AB /* NowPlayingWidgetExtension.appex */;
+			productType = "com.apple.product-type.app-extension";
 		};
 /* End PBXNativeTarget section */
 
@@ -81,6 +188,10 @@
 				LastUpgradeCheck = 2650;
 				TargetAttributes = {
 					3A53EC072FC4FFAC00F8C5AB = {
+						CreatedOnToolsVersion = 26.5;
+						LastSwiftMigration = 2650;
+					};
+					3A53EC222FC5088B00F8C5AB = {
 						CreatedOnToolsVersion = 26.5;
 					};
 				};
@@ -100,12 +211,20 @@
 			projectRoot = "";
 			targets = (
 				3A53EC072FC4FFAC00F8C5AB /* NowPlaying */,
+				3A53EC222FC5088B00F8C5AB /* NowPlayingWidgetExtension */,
 			);
 		};
 /* End PBXProject section */
 
 /* Begin PBXResourcesBuildPhase section */
 		3A53EC062FC4FFAC00F8C5AB /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		3A53EC212FC5088B00F8C5AB /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -119,10 +238,29 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				3A53EC1A2FC4FFF600F8C5AB /* AppDelegate.swift in Sources */,
+				3A53EC1B2FC4FFF600F8C5AB /* MusicPoller.swift in Sources */,
+				3A53EC1C2FC4FFF600F8C5AB /* NowPlayingApp.swift in Sources */,
+				3AFF00032FC5088B00F8C5AB /* SettingsView.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		3A53EC1F2FC5088B00F8C5AB /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		3A53EC342FC5088B00F8C5AB /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 3A53EC222FC5088B00F8C5AB /* NowPlayingWidgetExtension */;
+			targetProxy = 3A53EC332FC5088B00F8C5AB /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
 		3A53EC112FC4FFAC00F8C5AB /* Debug */ = {
@@ -248,14 +386,17 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CLANG_ENABLE_MODULES = YES;
+				CODE_SIGN_ENTITLEMENTS = NowPlaying.entitlements;
+				"CODE_SIGN_IDENTITY[sdk=macosx*]" = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
 				CURRENT_PROJECT_VERSION = 1;
-				ENABLE_APP_SANDBOX = YES;
+				DEVELOPMENT_TEAM = 88C626N4HN;
+				ENABLE_APP_SANDBOX = NO;
 				ENABLE_PREVIEWS = YES;
-				ENABLE_USER_SELECTED_FILES = readonly;
-				GENERATE_INFOPLIST_FILE = YES;
-				INFOPLIST_KEY_NSHumanReadableCopyright = "";
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = "NowPlaying-Info.plist";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
@@ -268,6 +409,8 @@
 				SWIFT_APPROACHABLE_CONCURRENCY = YES;
 				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
 				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_OBJC_BRIDGING_HEADER = "NowPlaying-Bridging-Header.h";
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
 				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
 				SWIFT_VERSION = 5.0;
 			};
@@ -278,14 +421,17 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CLANG_ENABLE_MODULES = YES;
+				CODE_SIGN_ENTITLEMENTS = NowPlaying.entitlements;
+				"CODE_SIGN_IDENTITY[sdk=macosx*]" = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
 				CURRENT_PROJECT_VERSION = 1;
-				ENABLE_APP_SANDBOX = YES;
+				DEVELOPMENT_TEAM = 88C626N4HN;
+				ENABLE_APP_SANDBOX = NO;
 				ENABLE_PREVIEWS = YES;
-				ENABLE_USER_SELECTED_FILES = readonly;
-				GENERATE_INFOPLIST_FILE = YES;
-				INFOPLIST_KEY_NSHumanReadableCopyright = "";
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = "NowPlaying-Info.plist";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
@@ -297,6 +443,75 @@
 				STRING_CATALOG_GENERATE_SYMBOLS = YES;
 				SWIFT_APPROACHABLE_CONCURRENCY = YES;
 				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_OBJC_BRIDGING_HEADER = "NowPlaying-Bridging-Header.h";
+				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
+		3A53EC372FC5088B00F8C5AB /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				ASSETCATALOG_COMPILER_WIDGET_BACKGROUND_COLOR_NAME = WidgetBackground;
+				CODE_SIGN_ENTITLEMENTS = NowPlayingWidget/NowPlayingWidget.entitlements;
+				"CODE_SIGN_IDENTITY[sdk=macosx*]" = "Apple Development";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = 88C626N4HN;
+				ENABLE_APP_SANDBOX = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = NowPlayingWidget/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = NowPlayingWidget;
+				INFOPLIST_KEY_NSHumanReadableCopyright = "";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+					"@executable_path/../../../../Frameworks",
+				);
+				MACOSX_DEPLOYMENT_TARGET = 26.5;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = samuel.NowPlaying.NowPlayingWidget;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				REGISTER_APP_GROUPS = YES;
+				SKIP_INSTALL = YES;
+				STRING_CATALOG_GENERATE_SYMBOLS = YES;
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		3A53EC382FC5088B00F8C5AB /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				ASSETCATALOG_COMPILER_WIDGET_BACKGROUND_COLOR_NAME = WidgetBackground;
+				CODE_SIGN_ENTITLEMENTS = NowPlayingWidget/NowPlayingWidget.entitlements;
+				"CODE_SIGN_IDENTITY[sdk=macosx*]" = "Apple Development";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = 88C626N4HN;
+				ENABLE_APP_SANDBOX = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = NowPlayingWidget/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = NowPlayingWidget;
+				INFOPLIST_KEY_NSHumanReadableCopyright = "";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+					"@executable_path/../../../../Frameworks",
+				);
+				MACOSX_DEPLOYMENT_TARGET = 26.5;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = samuel.NowPlaying.NowPlayingWidget;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				REGISTER_APP_GROUPS = YES;
+				SKIP_INSTALL = YES;
+				STRING_CATALOG_GENERATE_SYMBOLS = YES;
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
 				SWIFT_VERSION = 5.0;
@@ -320,6 +535,15 @@
 			buildConfigurations = (
 				3A53EC142FC4FFAC00F8C5AB /* Debug */,
 				3A53EC152FC4FFAC00F8C5AB /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		3A53EC3A2FC5088B00F8C5AB /* Build configuration list for PBXNativeTarget "NowPlayingWidgetExtension" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				3A53EC372FC5088B00F8C5AB /* Debug */,
+				3A53EC382FC5088B00F8C5AB /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
