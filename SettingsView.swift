@@ -54,7 +54,6 @@ struct SettingsView: View {
 
     @State private var fontSize: Double
     @State private var fontWeight: String
-    @State private var fontFamily: String
     @State private var city1Label: String
     @State private var city1Zone: String
     @State private var city2Label: String
@@ -65,7 +64,6 @@ struct SettingsView: View {
         let size = d.double(forKey: "clockFontSize")
         _fontSize   = State(wrappedValue: size == 0 ? 46 : size)
         _fontWeight = State(wrappedValue: d.string(forKey: "clockFontWeight") ?? "light")
-        _fontFamily = State(wrappedValue: d.string(forKey: "clockFontFamily") ?? "system")
         _city1Label = State(wrappedValue: d.string(forKey: "city1Label") ?? "BER")
         _city1Zone  = State(wrappedValue: d.string(forKey: "city1Zone")  ?? "Europe/Berlin")
         _city2Label = State(wrappedValue: d.string(forKey: "city2Label") ?? "MDE")
@@ -78,11 +76,13 @@ struct SettingsView: View {
             TimelineView(.periodic(from: .now, by: 30)) { ctx in
                 HStack(spacing: 0) {
                     Spacer()
-                    clockBlock(time: formatted(ctx.date, zone: city1Zone), label: city1Label)
+                    clockBlock(time: formatted(ctx.date, zone: city1Zone), label: city1Label,
+                               day: isDaytime(ctx.date, zone: city1Zone))
                     Spacer()
                     Rectangle().fill(Color.primary.opacity(0.12)).frame(width: 1, height: 38)
                     Spacer()
-                    clockBlock(time: formatted(ctx.date, zone: city2Zone), label: city2Label)
+                    clockBlock(time: formatted(ctx.date, zone: city2Zone), label: city2Label,
+                               day: isDaytime(ctx.date, zone: city2Zone))
                     Spacer()
                 }
                 .padding(.vertical, 20)
@@ -110,14 +110,6 @@ struct SettingsView: View {
                     }
                     .pickerStyle(.segmented)
                     .onChange(of: fontWeight) { _, _ in save() }
-
-                    Picker("Style", selection: $fontFamily) {
-                        Text("SF Pro").tag("system")
-                        Text("SF Mono").tag("monospaced")
-                        Text("New York").tag("serif")
-                    }
-                    .pickerStyle(.segmented)
-                    .onChange(of: fontFamily) { _, _ in save() }
                 }
 
                 Section("Cities") {
@@ -139,16 +131,24 @@ struct SettingsView: View {
         .frame(width: 340)
     }
 
-    private func clockBlock(time: String, label: String) -> some View {
+    private func clockBlock(time: String, label: String, day: Bool) -> some View {
         VStack(spacing: 2) {
             Text(time)
-                .font(.system(size: fontSize * 0.52, weight: weight(), design: design()))
+                .font(.system(size: fontSize * 0.52, weight: weight()))
                 .monospacedDigit()
             Text(label.uppercased())
                 .font(.system(size: 8, weight: .semibold))
                 .foregroundStyle(.secondary)
                 .tracking(2)
         }
+        .opacity(day ? 1.0 : 0.55)
+    }
+
+    private func isDaytime(_ date: Date, zone: String) -> Bool {
+        var cal = Calendar.current
+        cal.timeZone = TimeZone(identifier: zone) ?? .current
+        let hour = cal.component(.hour, from: date)
+        return hour >= 7 && hour < 19
     }
 
     private func cityRow(label: Binding<String>, zone: Binding<String>) -> some View {
@@ -181,19 +181,10 @@ struct SettingsView: View {
         }
     }
 
-    private func design() -> Font.Design {
-        switch fontFamily {
-        case "monospaced": return .monospaced
-        case "serif":      return .serif
-        default:           return .default
-        }
-    }
-
     private func save() {
         let d = SettingsView.store
         d.set(fontSize,   forKey: "clockFontSize")
         d.set(fontWeight, forKey: "clockFontWeight")
-        d.set(fontFamily, forKey: "clockFontFamily")
         d.set(city1Label, forKey: "city1Label")
         d.set(city1Zone,  forKey: "city1Zone")
         d.set(city2Label, forKey: "city2Label")
