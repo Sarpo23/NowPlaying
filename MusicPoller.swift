@@ -134,18 +134,32 @@ class MusicPoller {
         return music ?? spotify
     }
 
+    private nonisolated static let bundleIDs: [Source: String] = [
+        .music:   "com.apple.Music",
+        .spotify: "com.spotify.client",
+    ]
+
+    /// True only when the app is actually running, checked via a pure Cocoa API. This must
+    /// gate every AppleScript below: naming an app in a `tell` block forces macOS to resolve
+    /// (and, if it can't find it, pop a "Where is <App>?" locate dialog) at compile time. By
+    /// never compiling a Spotify script unless Spotify is running, a Mac without Spotify
+    /// installed never sees that prompt.
+    private static nonisolated func isRunning(_ source: Source) -> Bool {
+        guard let bundleID = bundleIDs[source] else { return false }
+        return NSWorkspace.shared.runningApplications.contains { $0.bundleIdentifier == bundleID }
+    }
+
     private static nonisolated func fetch(from source: Source) -> TrackInfo? {
+        guard isRunning(source) else { return nil }
         // Spotify additionally exposes a remote artwork URL; Music does not, so we only ask
         // for it when querying Spotify.
         let artworkField = source == .spotify ? " & \"|||\" & (artwork url of current track)" : ""
         let src = """
-        if application "\(source.rawValue)" is running then
-            tell application "\(source.rawValue)"
-                if player state is playing or player state is paused then
-                    return (name of current track) & "|||" & (artist of current track) & "|||" & (album of current track) & "|||" & (player state as string)\(artworkField)
-                end if
-            end tell
-        end if
+        tell application "\(source.rawValue)"
+            if player state is playing or player state is paused then
+                return (name of current track) & "|||" & (artist of current track) & "|||" & (album of current track) & "|||" & (player state as string)\(artworkField)
+            end if
+        end tell
         return ""
         """
         var err: NSDictionary?
