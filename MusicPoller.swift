@@ -40,7 +40,7 @@ class MusicPoller {
     func start() {
         listenForCommands()
         poll()
-        timer = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in
+        timer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in
             self?.poll()
         }
     }
@@ -180,7 +180,7 @@ class MusicPoller {
     /// How many times to re-read the local artwork within a single poll, and how long to
     /// wait between tries. When playback starts from an album, the first track's artwork
     /// asset often isn't loaded for a beat, so a couple of quick retries land the real
-    /// cover without having to wait for the next 3 s poll or fall back to the network.
+    /// cover without having to wait for the next poll or fall back to the network.
     private nonisolated static let localArtworkRetries = 3
     private nonisolated static let localArtworkRetryDelay: useconds_t = 250_000  // 0.25 s
 
