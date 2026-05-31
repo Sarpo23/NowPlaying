@@ -41,6 +41,8 @@ struct NowPlayingEntry: TimelineEntry {
     let album: String
     let isPlaying: Bool
     let artwork: NSImage?
+    let customBackground: NSImage?
+    let backgroundBlur: Double
     let fontSize: Double
     let fontWeight: String
     let city1Label: String
@@ -55,45 +57,72 @@ struct NowPlayingProvider: TimelineProvider {
     func placeholder(in context: Context) -> NowPlayingEntry {
         NowPlayingEntry(date: .now, title: "Song Title", artist: "Artist Name", album: "Album",
                         isPlaying: true, artwork: nil,
+                        customBackground: nil, backgroundBlur: 30,
                         fontSize: 46, fontWeight: "light",
                         city1Label: "BER", city1Zone: "Europe/Berlin",
                         city2Label: "MDE", city2Zone: "America/Bogota")
     }
 
     func getSnapshot(in context: Context, completion: @escaping (NowPlayingEntry) -> Void) {
-        completion(makeEntry(for: .now))
+        completion(loadShared().entry(for: .now))
     }
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<NowPlayingEntry>) -> Void) {
         let now = Date()
         let minuteStart = Calendar.current.dateInterval(of: .minute, for: now)!.start
+        // Read defaults and decode the artwork/background images ONCE, then stamp each minute's
+        // date onto that shared data. Decoding the (often >1 MB) cover 62× per refresh is what
+        // made the widget crawl to update; the images don't change across the hour anyway.
+        let shared = loadShared()
         let entries = (0..<62).map { min in
-            makeEntry(for: Calendar.current.date(byAdding: .minute, value: min, to: minuteStart)!)
+            shared.entry(for: Calendar.current.date(byAdding: .minute, value: min, to: minuteStart)!)
         }
         let reload = Calendar.current.date(byAdding: .hour, value: 1, to: now)!
         completion(Timeline(entries: entries, policy: .after(reload)))
     }
 
-    private func makeEntry(for date: Date) -> NowPlayingEntry {
+    /// Everything the widget needs for one refresh, loaded a single time. `entry(for:)` then
+    /// produces a per-minute entry by varying only the date.
+    private struct SharedState {
+        let title, artist, album: String
+        let isPlaying: Bool
+        let artwork, customBackground: NSImage?
+        let backgroundBlur, fontSize: Double
+        let fontWeight, city1Label, city1Zone, city2Label, city2Zone: String
+
+        func entry(for date: Date) -> NowPlayingEntry {
+            NowPlayingEntry(
+                date: date, title: title, artist: artist, album: album,
+                isPlaying: isPlaying, artwork: artwork,
+                customBackground: customBackground, backgroundBlur: backgroundBlur,
+                fontSize: fontSize, fontWeight: fontWeight,
+                city1Label: city1Label, city1Zone: city1Zone,
+                city2Label: city2Label, city2Zone: city2Zone)
+        }
+    }
+
+    private func loadShared() -> SharedState {
         let d = UserDefaults(suiteName: groupID)
-        let title   = d?.string(forKey: "trackTitle")  ?? ""
-        let artist  = d?.string(forKey: "trackArtist") ?? ""
-        let album   = d?.string(forKey: "trackAlbum")  ?? ""
-        let playing = d?.bool(forKey:   "isPlaying")   ?? false
-        let artwork: NSImage? = FileManager.default
-            .containerURL(forSecurityApplicationGroupIdentifier: groupID)
+        let container = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: groupID)
+        let artwork: NSImage? = container
             .flatMap { NSImage(contentsOf: $0.appendingPathComponent("artwork.jpg")) }
+        // Custom background picture chosen in Settings (overrides the album cover when present).
+        let customBackground: NSImage? = container
+            .flatMap { NSImage(contentsOf: $0.appendingPathComponent("background.jpg")) }
         let size = d?.double(forKey: "clockFontSize") ?? 0
-        return NowPlayingEntry(
-            date: date, title: title, artist: artist, album: album,
-            isPlaying: playing, artwork: artwork,
+        return SharedState(
+            title:   d?.string(forKey: "trackTitle")  ?? "",
+            artist:  d?.string(forKey: "trackArtist") ?? "",
+            album:   d?.string(forKey: "trackAlbum")  ?? "",
+            isPlaying: d?.bool(forKey: "isPlaying")   ?? false,
+            artwork: artwork, customBackground: customBackground,
+            backgroundBlur: (d?.object(forKey: "backgroundBlur") as? Double) ?? 30,
             fontSize:   size == 0 ? 46 : size,
             fontWeight: d?.string(forKey: "clockFontWeight") ?? "light",
             city1Label: d?.string(forKey: "city1Label") ?? "BER",
             city1Zone:  d?.string(forKey: "city1Zone")  ?? "Europe/Berlin",
             city2Label: d?.string(forKey: "city2Label") ?? "MDE",
-            city2Zone:  d?.string(forKey: "city2Zone")  ?? "America/Bogota"
-        )
+            city2Zone:  d?.string(forKey: "city2Zone")  ?? "America/Bogota")
     }
 }
 
@@ -191,12 +220,13 @@ struct NowPlayingWidgetView: View {
         }
         .padding(.top, 16)
         .containerBackground(for: .widget) {
-            if let art = entry.artwork {
-                Image(nsImage: art)
+            // Custom picture (if chosen in Settings) wins; otherwise the album cover.
+            if let bg = entry.customBackground ?? entry.artwork {
+                Image(nsImage: bg)
                     .resizable()
                     .scaledToFill()
                     .scaleEffect(1.2)
-                    .blur(radius: 30)
+                    .blur(radius: entry.backgroundBlur)
                     .brightness(-0.38)
                     .saturation(1.5)
             } else {

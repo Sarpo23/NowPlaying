@@ -1,5 +1,7 @@
 import SwiftUI
 import WidgetKit
+import AppKit
+import UniformTypeIdentifiers
 
 private struct CityOption: Identifiable {
     let id: String
@@ -50,7 +52,15 @@ private let cityOptions: [CityOption] = [
 ]
 
 struct SettingsView: View {
-    private static let store = UserDefaults(suiteName: "group.samuel.NowPlaying")!
+    private static let groupID = "group.samuel.NowPlaying"
+    private static let store = UserDefaults(suiteName: groupID)!
+
+    /// File in the shared App Group container where the chosen background picture lives.
+    private static var backgroundURL: URL? {
+        FileManager.default
+            .containerURL(forSecurityApplicationGroupIdentifier: groupID)?
+            .appendingPathComponent("background.jpg")
+    }
 
     @State private var fontSize: Double
     @State private var fontWeight: String
@@ -58,6 +68,8 @@ struct SettingsView: View {
     @State private var city1Zone: String
     @State private var city2Label: String
     @State private var city2Zone: String
+    @State private var backgroundBlur: Double
+    @State private var backgroundImage: NSImage?
 
     init() {
         let d = SettingsView.store
@@ -68,6 +80,8 @@ struct SettingsView: View {
         _city1Zone  = State(wrappedValue: d.string(forKey: "city1Zone")  ?? "Europe/Berlin")
         _city2Label = State(wrappedValue: d.string(forKey: "city2Label") ?? "MDE")
         _city2Zone  = State(wrappedValue: d.string(forKey: "city2Zone")  ?? "America/Bogota")
+        _backgroundBlur = State(wrappedValue: (d.object(forKey: "backgroundBlur") as? Double) ?? 30)
+        _backgroundImage = State(wrappedValue: SettingsView.backgroundURL.flatMap { NSImage(contentsOf: $0) })
     }
 
     var body: some View {
@@ -87,7 +101,19 @@ struct SettingsView: View {
                 }
                 .padding(.vertical, 20)
                 .frame(maxWidth: .infinity)
-                .background(.ultraThinMaterial)
+                .background {
+                    if let bg = backgroundImage {
+                        Image(nsImage: bg)
+                            .resizable()
+                            .scaledToFill()
+                            .blur(radius: backgroundBlur)
+                            .brightness(-0.38)
+                            .saturation(1.5)
+                    } else {
+                        Rectangle().fill(.ultraThinMaterial)
+                    }
+                }
+                .clipped()
             }
 
             Divider()
@@ -115,6 +141,36 @@ struct SettingsView: View {
                 Section("Cities") {
                     cityRow(label: $city1Label, zone: $city1Zone)
                     cityRow(label: $city2Label, zone: $city2Zone)
+                }
+
+                Section("Background") {
+                    if backgroundImage != nil {
+                        HStack {
+                            Text("Custom picture")
+                            Spacer()
+                            Button("Change…") { chooseBackground() }
+                            Button(role: .destructive) { removeBackground() } label: {
+                                Text("Remove")
+                            }
+                        }
+                    } else {
+                        HStack {
+                            Text("Using the album cover")
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Button("Choose Picture…") { chooseBackground() }
+                        }
+                    }
+
+                    HStack {
+                        Text("Blur")
+                        Slider(value: $backgroundBlur, in: 0...60, step: 1)
+                            .onChange(of: backgroundBlur) { _, _ in save() }
+                        Text("\(Int(backgroundBlur))")
+                            .foregroundStyle(.secondary)
+                            .frame(width: 30, alignment: .trailing)
+                            .monospacedDigit()
+                    }
                 }
             }
             .formStyle(.grouped)
@@ -183,13 +239,45 @@ struct SettingsView: View {
 
     private func save() {
         let d = SettingsView.store
-        d.set(fontSize,   forKey: "clockFontSize")
-        d.set(fontWeight, forKey: "clockFontWeight")
-        d.set(city1Label, forKey: "city1Label")
-        d.set(city1Zone,  forKey: "city1Zone")
-        d.set(city2Label, forKey: "city2Label")
-        d.set(city2Zone,  forKey: "city2Zone")
+        d.set(fontSize,       forKey: "clockFontSize")
+        d.set(fontWeight,     forKey: "clockFontWeight")
+        d.set(city1Label,     forKey: "city1Label")
+        d.set(city1Zone,      forKey: "city1Zone")
+        d.set(city2Label,     forKey: "city2Label")
+        d.set(city2Zone,      forKey: "city2Zone")
+        d.set(backgroundBlur, forKey: "backgroundBlur")
         d.synchronize()
         WidgetCenter.shared.reloadAllTimelines()
+    }
+
+    /// Let the user pick an image, then copy it as JPEG into the shared container.
+    private func chooseBackground() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.image]
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        panel.prompt = "Choose"
+        guard panel.runModal() == .OK,
+              let src = panel.url,
+              let image = NSImage(contentsOf: src),
+              let dest = SettingsView.backgroundURL else { return }
+
+        // Re-encode to JPEG so the widget always reads one predictable file.
+        if let tiff = image.tiffRepresentation,
+           let rep = NSBitmapImageRep(data: tiff),
+           let jpeg = rep.representation(using: .jpeg, properties: [.compressionFactor: 0.9]) {
+            try? jpeg.write(to: dest)
+            backgroundImage = NSImage(contentsOf: dest)
+            save()
+        }
+    }
+
+    /// Remove the custom picture; the widget falls back to the album cover.
+    private func removeBackground() {
+        if let dest = SettingsView.backgroundURL {
+            try? FileManager.default.removeItem(at: dest)
+        }
+        backgroundImage = nil
+        save()
     }
 }
