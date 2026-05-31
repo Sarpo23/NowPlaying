@@ -93,7 +93,7 @@ struct SettingsView: View {
                     clockBlock(time: formatted(ctx.date, zone: city1Zone), label: city1Label,
                                day: isDaytime(ctx.date, zone: city1Zone))
                     Spacer()
-                    Rectangle().fill(Color.primary.opacity(0.12)).frame(width: 1, height: 38)
+                    secondsLine(height: 38)
                     Spacer()
                     clockBlock(time: formatted(ctx.date, zone: city2Zone), label: city2Label,
                                day: isDaytime(ctx.date, zone: city2Zone))
@@ -185,6 +185,23 @@ struct SettingsView: View {
             .padding(.bottom, 16)
         }
         .frame(width: 340)
+    }
+
+    /// Mirror of the widget's seconds indicator, so the preview matches what's on screen.
+    private func secondsLine(height: CGFloat) -> some View {
+        let minuteStart = Calendar.current.dateInterval(of: .minute, for: .now)?.start ?? .now
+        return ProgressView(timerInterval: minuteStart...minuteStart.addingTimeInterval(60),
+                            countsDown: false) {
+            EmptyView()
+        } currentValueLabel: {
+            EmptyView()
+        }
+        .labelsHidden()
+        .progressViewStyle(.linear)
+        .tint(.primary.opacity(0.45))
+        .frame(width: height)
+        .rotationEffect(.degrees(-90))
+        .frame(width: 3, height: height)
     }
 
     private func clockBlock(time: String, label: String, day: Bool) -> some View {

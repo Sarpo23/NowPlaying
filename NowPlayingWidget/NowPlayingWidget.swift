@@ -165,9 +165,7 @@ struct NowPlayingWidgetView: View {
                     clockBlock(time: time(zone: entry.city1Zone), city: entry.city1Label,
                                day: isDaytime(zone: entry.city1Zone))
                     Spacer()
-                    Rectangle()
-                        .fill(Color.white.opacity(0.15))
-                        .frame(width: 1, height: entry.fontSize * 1.15)
+                    secondsLine
                     Spacer()
                     clockBlock(time: time(zone: entry.city2Zone), city: entry.city2Label,
                                day: isDaytime(zone: entry.city2Zone))
@@ -238,6 +236,34 @@ struct NowPlayingWidgetView: View {
                 )
             }
         }
+    }
+
+    /// The divider between the two clocks, doubling as a seconds indicator: a thin vertical
+    /// line that fills bottom-to-top over the current minute and resets each minute. Built on
+    /// ProgressView(timerInterval:), which WidgetKit animates live against the clock without
+    /// spending the widget's refresh budget — a per-second timeline would blow that budget.
+    private var secondsLine: some View {
+        let h = entry.fontSize * 1.15
+        let minuteStart = Calendar.current.dateInterval(of: .minute, for: entry.date)?.start ?? entry.date
+        return ZStack {
+            // Always-visible faint track — the line is never gone, it just brightens as it fills.
+            Capsule().fill(Color.white.opacity(0.10))
+            // The live-filling portion on top, brighter, grown by the system second by second.
+            ProgressView(timerInterval: minuteStart...minuteStart.addingTimeInterval(60),
+                         countsDown: false) {
+                EmptyView()
+            } currentValueLabel: {
+                EmptyView()
+            }
+            .labelsHidden()
+            .progressViewStyle(.linear)
+            .tint(.white.opacity(0.42))                   // soft grey, like the dimmer text — not stark white
+            .scaleEffect(x: 1, y: 1.5, anchor: .center)   // fatten the thin system bar (clipped to width below)
+            .frame(width: h)                              // length before rotation
+            .rotationEffect(.degrees(-90))                // on its side: fills bottom→top
+        }
+        .frame(width: 1.5, height: h)
+        .clipShape(Capsule())
     }
 
     private func clockBlock(time: String, city: String, day: Bool) -> some View {
