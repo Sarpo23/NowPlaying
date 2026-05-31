@@ -43,6 +43,8 @@ struct NowPlayingEntry: TimelineEntry {
     let artwork: NSImage?
     let customBackground: NSImage?
     let backgroundBlur: Double
+    let backgroundPosX: Double   // 0 = left, 0.5 = center, 1 = right
+    let backgroundPosY: Double   // 0 = top,  0.5 = center, 1 = bottom
     let fontSize: Double
     let fontWeight: String
     let city1Label: String
@@ -58,6 +60,7 @@ struct NowPlayingProvider: TimelineProvider {
         NowPlayingEntry(date: .now, title: "Song Title", artist: "Artist Name", album: "Album",
                         isPlaying: true, artwork: nil,
                         customBackground: nil, backgroundBlur: 30,
+                        backgroundPosX: 0.5, backgroundPosY: 0.5,
                         fontSize: 46, fontWeight: "light",
                         city1Label: "BER", city1Zone: "Europe/Berlin",
                         city2Label: "MDE", city2Zone: "America/Bogota")
@@ -87,7 +90,7 @@ struct NowPlayingProvider: TimelineProvider {
         let title, artist, album: String
         let isPlaying: Bool
         let artwork, customBackground: NSImage?
-        let backgroundBlur, fontSize: Double
+        let backgroundBlur, backgroundPosX, backgroundPosY, fontSize: Double
         let fontWeight, city1Label, city1Zone, city2Label, city2Zone: String
 
         func entry(for date: Date) -> NowPlayingEntry {
@@ -95,6 +98,7 @@ struct NowPlayingProvider: TimelineProvider {
                 date: date, title: title, artist: artist, album: album,
                 isPlaying: isPlaying, artwork: artwork,
                 customBackground: customBackground, backgroundBlur: backgroundBlur,
+                backgroundPosX: backgroundPosX, backgroundPosY: backgroundPosY,
                 fontSize: fontSize, fontWeight: fontWeight,
                 city1Label: city1Label, city1Zone: city1Zone,
                 city2Label: city2Label, city2Zone: city2Zone)
@@ -117,6 +121,8 @@ struct NowPlayingProvider: TimelineProvider {
             isPlaying: d?.bool(forKey: "isPlaying")   ?? false,
             artwork: artwork, customBackground: customBackground,
             backgroundBlur: (d?.object(forKey: "backgroundBlur") as? Double) ?? 30,
+            backgroundPosX: (d?.object(forKey: "backgroundPosX") as? Double) ?? 0.5,
+            backgroundPosY: (d?.object(forKey: "backgroundPosY") as? Double) ?? 0.5,
             fontSize:   size == 0 ? 46 : size,
             fontWeight: d?.string(forKey: "clockFontWeight") ?? "light",
             city1Label: d?.string(forKey: "city1Label") ?? "BER",
@@ -218,23 +224,34 @@ struct NowPlayingWidgetView: View {
         }
         .padding(.top, 16)
         .containerBackground(for: .widget) {
-            // Custom picture (if chosen in Settings) wins; otherwise the album cover.
-            if let bg = entry.customBackground ?? entry.artwork {
-                Image(nsImage: bg)
-                    .resizable()
-                    .scaledToFill()
-                    .scaleEffect(1.2)
-                    .blur(radius: entry.backgroundBlur)
-                    .brightness(-0.38)
-                    .saturation(1.5)
-            } else {
-                LinearGradient(
-                    colors: [Color(red: 0.08, green: 0.08, blue: 0.12),
-                             Color(red: 0.04, green: 0.04, blue: 0.08)],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                )
-            }
+            backgroundView
+        }
+    }
+
+    @ViewBuilder
+    private var backgroundView: some View {
+        // Custom picture (if chosen in Settings) wins, and can be panned to show the part you
+        // want; otherwise the album cover, centered as before.
+        if let bg = entry.customBackground {
+            PositionedImage(image: bg, posX: entry.backgroundPosX, posY: entry.backgroundPosY)
+                .blur(radius: entry.backgroundBlur)
+                .brightness(-0.38)
+                .saturation(1.5)
+        } else if let art = entry.artwork {
+            Image(nsImage: art)
+                .resizable()
+                .scaledToFill()
+                .scaleEffect(1.2)
+                .blur(radius: entry.backgroundBlur)
+                .brightness(-0.38)
+                .saturation(1.5)
+        } else {
+            LinearGradient(
+                colors: [Color(red: 0.08, green: 0.08, blue: 0.12),
+                         Color(red: 0.04, green: 0.04, blue: 0.08)],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
         }
     }
 
@@ -278,6 +295,44 @@ struct NowPlayingWidgetView: View {
                 .tracking(3)
         }
         .opacity(day ? 1.0 : 0.55)
+    }
+}
+
+// MARK: - Positioned background image
+
+/// Fills the available space with `image` (like scaledToFill) but lets the visible crop be
+/// panned via `posX`/`posY` in 0...1 (0.5 = centered). A small margin is always kept beyond the
+/// shown edges so the background blur never reveals a transparent border.
+struct PositionedImage: View {
+    let image: NSImage
+    let posX: Double
+    let posY: Double
+    /// Slight zoom so even the non-overflowing axis has a little pan room and blur margin.
+    private let zoom: CGFloat = 1.15
+    private let edgeMargin: CGFloat = 60   // covers the largest blur radius we allow
+
+    var body: some View {
+        GeometryReader { geo in
+            let imgW = max(image.size.width, 1)
+            let imgH = max(image.size.height, 1)
+            let scale = max(geo.size.width / imgW, geo.size.height / imgH) * zoom
+            let scaledW = imgW * scale
+            let scaledH = imgH * scale
+            Image(nsImage: image)
+                .resizable()
+                .frame(width: scaledW, height: scaledH)
+                .offset(x: offset(span: scaledW - geo.size.width, pos: posX),
+                        y: offset(span: scaledH - geo.size.height, pos: posY))
+        }
+    }
+
+    /// Maps a 0...1 position to an offset within `span` of overflow, reserving `edgeMargin` on
+    /// each shown side. Falls back to centering when there isn't enough overflow to pan safely.
+    private func offset(span: CGFloat, pos: Double) -> CGFloat {
+        guard span > 0 else { return 0 }
+        let usable = span - 2 * edgeMargin
+        if usable <= 0 { return -span / 2 }            // not enough room: center it
+        return -(edgeMargin + usable * CGFloat(pos))
     }
 }
 

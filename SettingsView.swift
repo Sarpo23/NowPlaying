@@ -70,6 +70,8 @@ struct SettingsView: View {
     @State private var city2Zone: String
     @State private var backgroundBlur: Double
     @State private var backgroundImage: NSImage?
+    @State private var backgroundPosX: Double
+    @State private var backgroundPosY: Double
 
     init() {
         let d = SettingsView.store
@@ -82,6 +84,8 @@ struct SettingsView: View {
         _city2Zone  = State(wrappedValue: d.string(forKey: "city2Zone")  ?? "America/Bogota")
         _backgroundBlur = State(wrappedValue: (d.object(forKey: "backgroundBlur") as? Double) ?? 30)
         _backgroundImage = State(wrappedValue: SettingsView.backgroundURL.flatMap { NSImage(contentsOf: $0) })
+        _backgroundPosX = State(wrappedValue: (d.object(forKey: "backgroundPosX") as? Double) ?? 0.5)
+        _backgroundPosY = State(wrappedValue: (d.object(forKey: "backgroundPosY") as? Double) ?? 0.5)
     }
 
     var body: some View {
@@ -103,9 +107,7 @@ struct SettingsView: View {
                 .frame(maxWidth: .infinity)
                 .background {
                     if let bg = backgroundImage {
-                        Image(nsImage: bg)
-                            .resizable()
-                            .scaledToFill()
+                        PositionedImage(image: bg, posX: backgroundPosX, posY: backgroundPosY)
                             .blur(radius: backgroundBlur)
                             .brightness(-0.38)
                             .saturation(1.5)
@@ -170,6 +172,19 @@ struct SettingsView: View {
                             .foregroundStyle(.secondary)
                             .frame(width: 30, alignment: .trailing)
                             .monospacedDigit()
+                    }
+
+                    if backgroundImage != nil {
+                        HStack {
+                            Text("Up · Down")
+                            Slider(value: $backgroundPosY, in: 0...1)
+                                .onChange(of: backgroundPosY) { _, _ in save() }
+                        }
+                        HStack {
+                            Text("Left · Right")
+                            Slider(value: $backgroundPosX, in: 0...1)
+                                .onChange(of: backgroundPosX) { _, _ in save() }
+                        }
                     }
                 }
             }
@@ -263,6 +278,8 @@ struct SettingsView: View {
         d.set(city2Label,     forKey: "city2Label")
         d.set(city2Zone,      forKey: "city2Zone")
         d.set(backgroundBlur, forKey: "backgroundBlur")
+        d.set(backgroundPosX, forKey: "backgroundPosX")
+        d.set(backgroundPosY, forKey: "backgroundPosY")
         d.synchronize()
         WidgetCenter.shared.reloadAllTimelines()
     }
@@ -296,5 +313,39 @@ struct SettingsView: View {
         }
         backgroundImage = nil
         save()
+    }
+}
+
+/// Fills the available space with `image` (like scaledToFill) but lets the visible crop be
+/// panned via `posX`/`posY` in 0...1 (0.5 = centered). Mirrors the widget's PositionedImage so
+/// the preview matches what's on screen. A margin is kept beyond the shown edges so the blur
+/// never reveals a transparent border.
+struct PositionedImage: View {
+    let image: NSImage
+    let posX: Double
+    let posY: Double
+    private let zoom: CGFloat = 1.15
+    private let edgeMargin: CGFloat = 60
+
+    var body: some View {
+        GeometryReader { geo in
+            let imgW = max(image.size.width, 1)
+            let imgH = max(image.size.height, 1)
+            let scale = max(geo.size.width / imgW, geo.size.height / imgH) * zoom
+            let scaledW = imgW * scale
+            let scaledH = imgH * scale
+            Image(nsImage: image)
+                .resizable()
+                .frame(width: scaledW, height: scaledH)
+                .offset(x: offset(span: scaledW - geo.size.width, pos: posX),
+                        y: offset(span: scaledH - geo.size.height, pos: posY))
+        }
+    }
+
+    private func offset(span: CGFloat, pos: Double) -> CGFloat {
+        guard span > 0 else { return 0 }
+        let usable = span - 2 * edgeMargin
+        if usable <= 0 { return -span / 2 }
+        return -(edgeMargin + usable * CGFloat(pos))
     }
 }
