@@ -15,6 +15,7 @@
 		3A53EC352FC5088B00F8C5AB /* NowPlayingWidgetExtension.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 3A53EC232FC5088B00F8C5AB /* NowPlayingWidgetExtension.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		3AFF00022FC5088B00F8C5AB /* AppIntents.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 3AFF00012FC5088B00F8C5AB /* AppIntents.framework */; };
 		3AFF00032FC5088B00F8C5AB /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3AFF00042FC5088B00F8C5AB /* SettingsView.swift */; };
+		3AFFAA022FC5088B00F8C5AB /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 3AFFAA012FC5088B00F8C5AB /* Assets.xcassets */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -53,6 +54,7 @@
 		3A53EC252FC5088B00F8C5AB /* WidgetKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = WidgetKit.framework; path = System/Library/Frameworks/WidgetKit.framework; sourceTree = SDKROOT; };
 		3A53EC272FC5088B00F8C5AB /* SwiftUI.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = SwiftUI.framework; path = System/Library/Frameworks/SwiftUI.framework; sourceTree = SDKROOT; };
 		3AFF00012FC5088B00F8C5AB /* AppIntents.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = AppIntents.framework; path = System/Library/Frameworks/AppIntents.framework; sourceTree = SDKROOT; };
+		3AFFAA012FC5088B00F8C5AB /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
@@ -105,6 +107,7 @@
 				3A53EC192FC4FFF600F8C5AB /* NowPlayingApp.swift */,
 				3AFF00042FC5088B00F8C5AB /* SettingsView.swift */,
 				3AFF00052FC5088B00F8C5AB /* NowPlaying-Info.plist */,
+				3AFFAA012FC5088B00F8C5AB /* Assets.xcassets */,
 				3A53EC292FC5088B00F8C5AB /* NowPlayingWidget */,
 				3A53EC242FC5088B00F8C5AB /* Frameworks */,
 				3A53EC092FC4FFAC00F8C5AB /* Products */,
@@ -221,6 +224,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				3AFFAA022FC5088B00F8C5AB /* Assets.xcassets in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
