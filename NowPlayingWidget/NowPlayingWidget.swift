@@ -1,6 +1,7 @@
 import WidgetKit
 import SwiftUI
 import AppIntents
+import ImageIO
 
 // MARK: - Constants
 
@@ -112,14 +113,32 @@ struct NowPlayingProvider: TimelineProvider {
         }
     }
 
+    /// Decodes the image at `url` at no more than `maxEdge` pixels per side. ImageIO decodes
+    /// straight to the target size instead of inflating the full image first — the widget only
+    /// shows these as a small blurred background, and blurring a full-size photo for every
+    /// timeline entry is what made refreshes slow (and risked the memory limit).
+    private func decodeSmall(_ url: URL, maxEdge: Int) -> NSImage? {
+        let opts: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxEdge,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+        ]
+        guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary)
+        else { return nil }
+        return NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+    }
+
     private func loadShared() -> SharedState {
         let d = UserDefaults(suiteName: groupID)
         let container = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: groupID)
-        let artwork: NSImage? = container
-            .flatMap { NSImage(contentsOf: $0.appendingPathComponent("artwork.jpg")) }
         // Custom background picture chosen in Settings (overrides the album cover when present).
         let customBackground: NSImage? = container
-            .flatMap { NSImage(contentsOf: $0.appendingPathComponent("background.jpg")) }
+            .flatMap { decodeSmall($0.appendingPathComponent("background.jpg"), maxEdge: 1000) }
+        // The cover is only ever shown as the background, so when the custom picture is in
+        // use there's no reason to decode it at all.
+        let artwork: NSImage? = customBackground != nil ? nil : container
+            .flatMap { decodeSmall($0.appendingPathComponent("artwork.jpg"), maxEdge: 800) }
         let size = d?.double(forKey: "clockFontSize") ?? 0
         return SharedState(
             title:   d?.string(forKey: "trackTitle")  ?? "",

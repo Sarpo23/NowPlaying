@@ -1,6 +1,7 @@
 import SwiftUI
 import WidgetKit
 import AppKit
+import ImageIO
 import UniformTypeIdentifiers
 
 private struct CityOption: Identifiable {
@@ -293,17 +294,26 @@ struct SettingsView: View {
         panel.prompt = "Choose"
         guard panel.runModal() == .OK,
               let src = panel.url,
-              let image = NSImage(contentsOf: src),
               let dest = SettingsView.backgroundURL else { return }
 
-        // Re-encode to JPEG so the widget always reads one predictable file.
-        if let tiff = image.tiffRepresentation,
-           let rep = NSBitmapImageRep(data: tiff),
-           let jpeg = rep.representation(using: .jpeg, properties: [.compressionFactor: 0.9]) {
-            try? jpeg.write(to: dest)
-            backgroundImage = NSImage(contentsOf: dest)
-            save()
-        }
+        // Re-encode to a JPEG capped at 1600 px so the widget always reads one predictable,
+        // widget-sized file. A full-resolution photo (often 10+ MB) would have to be decoded
+        // and blurred by the widget for every timeline entry — slow, and close to the memory
+        // limit that blanks the widget. ImageIO decodes straight at the target size and
+        // applies EXIF rotation, so sideways phone photos come out upright.
+        let opts: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceThumbnailMaxPixelSize: 1600,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+        ]
+        guard let isrc = CGImageSourceCreateWithURL(src as CFURL, nil),
+              let cg = CGImageSourceCreateThumbnailAtIndex(isrc, 0, opts as CFDictionary),
+              let jpeg = NSBitmapImageRep(cgImage: cg)
+                  .representation(using: .jpeg, properties: [.compressionFactor: 0.9])
+        else { return }
+        try? jpeg.write(to: dest)
+        backgroundImage = NSImage(contentsOf: dest)
+        save()
     }
 
     /// Remove the custom picture; the widget falls back to the album cover.

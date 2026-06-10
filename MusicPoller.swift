@@ -1,4 +1,5 @@
 import AppKit
+import ImageIO
 import WidgetKit
 import os.log
 
@@ -22,7 +23,7 @@ struct TrackInfo {
 
 @MainActor
 class MusicPoller {
-    static let groupID = "group.samuel.NowPlaying"
+    nonisolated static let groupID = "group.samuel.NowPlaying"
 
     private var timer: Timer?
     private var lastTitle: String?
@@ -76,7 +77,12 @@ class MusicPoller {
         Task.detached(priority: .userInitiated) {
             var err: NSDictionary?
             NSAppleScript(source: src)?.executeAndReturnError(&err)
+            // Re-check twice: once right away, and again shortly after — on a track change the
+            // player sometimes reports the new title/artwork only a beat later, and waiting for
+            // the next regular poll would make the widget feel laggy after a button tap.
             try? await Task.sleep(nanoseconds: 100_000_000)
+            await MainActor.run { [weak self] in self?.poll() }
+            try? await Task.sleep(nanoseconds: 500_000_000)
             await MainActor.run { [weak self] in self?.poll() }
         }
     }
@@ -175,7 +181,7 @@ class MusicPoller {
 
     /// Minimum byte size for an artwork to be considered "real" (Apple Music hands out
     /// ~220-byte placeholders for streaming tracks that aren't downloaded).
-    private static let minArtworkBytes = 2000
+    private nonisolated static let minArtworkBytes = 2000
 
     /// How many times to re-read the local artwork within a single poll, and how long to
     /// wait between tries. When playback starts from an album, the first track's artwork
@@ -243,10 +249,34 @@ class MusicPoller {
         return true
     }
 
+    /// Longest edge the stored artwork is allowed to have. The widget only ever shows the
+    /// cover as a small blurred background, so anything beyond this is wasted bytes that the
+    /// widget then has to decode and blur for every timeline entry — the main thing that made
+    /// updates feel slow. Local Apple Music covers can be 3000×3000 / several MB.
+    private nonisolated static let maxArtworkEdge = 800
+
+    /// Re-encodes the image at `url` in place as a JPEG no larger than `maxEdge` per side.
+    /// Uses ImageIO's thumbnailing, which decodes directly at the target size (fast, low
+    /// memory) and applies EXIF rotation. Leaves the file untouched on any failure.
+    private nonisolated static func shrinkInPlace(_ url: URL, maxEdge: Int) {
+        let opts: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxEdge,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+        ]
+        guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary),
+              let jpeg = NSBitmapImageRep(cgImage: cg)
+                  .representation(using: .jpeg, properties: [.compressionFactor: 0.85])
+        else { return }
+        try? jpeg.write(to: url)
+    }
+
     /// Atomically swaps the freshly written `tmp` file in as the live artwork. The previous
     /// cover is only replaced once a valid new one exists and never removed beforehand, so
     /// the widget never momentarily loses its background.
     private nonisolated static func install(_ tmp: URL, to url: URL) -> Bool {
+        shrinkInPlace(tmp, maxEdge: maxArtworkEdge)
         let fm = FileManager.default
         do {
             if fm.fileExists(atPath: url.path) {
