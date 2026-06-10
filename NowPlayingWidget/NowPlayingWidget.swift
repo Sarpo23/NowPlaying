@@ -74,13 +74,20 @@ struct NowPlayingProvider: TimelineProvider {
         let now = Date()
         let minuteStart = Calendar.current.dateInterval(of: .minute, for: now)!.start
         // Read defaults and decode the artwork/background images ONCE, then stamp each minute's
-        // date onto that shared data. Decoding the (often >1 MB) cover 62× per refresh is what
-        // made the widget crawl to update; the images don't change across the hour anyway.
+        // date onto that shared data. Decoding the (often >1 MB) cover per entry is what made the
+        // widget crawl to update; the images don't change across the hours anyway.
         let shared = loadShared()
-        let entries = (0..<62).map { min in
+        // One per-minute entry for the next ~2 hours. Each entry carries the (heavy) album/
+        // background image, so the timeline can't be huge — building hundreds of image-bearing
+        // entries overruns the widget's tight memory/time limit and WidgetKit falls back to the
+        // blank placeholder. ~2 hours is a safe runway that still gives the clock room to keep
+        // advancing on its own if a rebuild is briefly throttled. Track/cover freshness comes
+        // from MusicPoller reloading on song change, which also re-bases the clock to "now".
+        let runwayMinutes = 120
+        let entries = (0..<runwayMinutes).map { min in
             shared.entry(for: Calendar.current.date(byAdding: .minute, value: min, to: minuteStart)!)
         }
-        let reload = Calendar.current.date(byAdding: .hour, value: 1, to: now)!
+        let reload = Calendar.current.date(byAdding: .minute, value: runwayMinutes - 20, to: minuteStart)!
         completion(Timeline(entries: entries, policy: .after(reload)))
     }
 
