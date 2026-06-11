@@ -132,19 +132,28 @@ struct NowPlayingProvider: TimelineProvider {
     private func loadShared() -> SharedState {
         let d = UserDefaults(suiteName: groupID)
         let container = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: groupID)
+        // Trust the saved track only while the main app is alive to keep it honest. The app
+        // heartbeats every poll (~1.5 s); if the last beat is old — say after a reboot, before
+        // the app has launched — the track data in the group is from a previous session, and
+        // showing it would mean "now playing" a song that isn't. Clock only, no stale media.
+        let heartbeat = d?.double(forKey: "appHeartbeat") ?? 0
+        let appAlive = Date().timeIntervalSince1970 - heartbeat < 300
+        let title = appAlive ? (d?.string(forKey: "trackTitle") ?? "") : ""
         // Custom background picture chosen in Settings (overrides the album cover when present).
         let customBackground: NSImage? = container
             .flatMap { decodeSmall($0.appendingPathComponent("background.jpg"), maxEdge: 1000) }
         // The cover is only ever shown as the background, so when the custom picture is in
-        // use there's no reason to decode it at all.
+        // use there's no reason to decode it at all. Note it is deliberately NOT tied to
+        // `title`: the last song's cover should stay as the background even when nothing is
+        // playing (including after a reboot) — only the title/buttons row goes away.
         let artwork: NSImage? = customBackground != nil ? nil : container
             .flatMap { decodeSmall($0.appendingPathComponent("artwork.jpg"), maxEdge: 800) }
         let size = d?.double(forKey: "clockFontSize") ?? 0
         return SharedState(
-            title:   d?.string(forKey: "trackTitle")  ?? "",
-            artist:  d?.string(forKey: "trackArtist") ?? "",
-            album:   d?.string(forKey: "trackAlbum")  ?? "",
-            isPlaying: d?.bool(forKey: "isPlaying")   ?? false,
+            title:   title,
+            artist:  appAlive ? (d?.string(forKey: "trackArtist") ?? "") : "",
+            album:   appAlive ? (d?.string(forKey: "trackAlbum")  ?? "") : "",
+            isPlaying: appAlive && (d?.bool(forKey: "isPlaying") ?? false),
             artwork: artwork, customBackground: customBackground,
             backgroundBlur: (d?.object(forKey: "backgroundBlur") as? Double) ?? 30,
             backgroundPosX: (d?.object(forKey: "backgroundPosX") as? Double) ?? 0.5,

@@ -28,6 +28,11 @@ class MusicPoller {
     private var timer: Timer?
     private var lastTitle: String?
     private var lastIsPlaying = false
+    /// False until the first poll has written its result to the group. The first save must be
+    /// unconditional: after a reboot the group still holds the previous session's track, and
+    /// "nothing playing now" vs. "nothing playing in memory" looks like no change — which left
+    /// the widget showing a song from before shutdown.
+    private var didSyncOnce = false
     private var lastArtTitle: String?      // title the current artwork.jpg belongs to
     private var lastSource: Source = .music  // which app the buttons should control
     private var notifyTokens: [Int32] = []
@@ -103,9 +108,17 @@ class MusicPoller {
             // Keep the playback buttons pointed at whatever app is actually playing.
             if let info { self.lastSource = info.source }
 
+            // Heartbeat: lets the widget tell "the app told me nothing is playing" apart from
+            // "the app isn't running at all" (e.g. right after boot) — in the latter case the
+            // widget ignores whatever track data is still lying in the group and shows only
+            // the clock.
+            UserDefaults(suiteName: Self.groupID)?
+                .set(Date().timeIntervalSince1970, forKey: "appHeartbeat")
+
             let titleChanged   = info?.title != self.lastTitle
             let playingChanged = (info?.isPlaying ?? false) != self.lastIsPlaying
-            if titleChanged || playingChanged {
+            if titleChanged || playingChanged || !self.didSyncOnce {
+                self.didSyncOnce   = true
                 self.lastTitle     = info?.title
                 self.lastIsPlaying = info?.isPlaying ?? false
                 Self.saveToGroup(info)
