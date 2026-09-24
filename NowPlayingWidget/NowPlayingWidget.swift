@@ -6,7 +6,6 @@ import ImageIO
 // MARK: - Constants
 
 private let groupID    = "group.samuel.NowPlaying"
-private let darwinNote = "com.samuel.nowplaying.command"
 
 // MARK: - Playback button intents
 
@@ -20,7 +19,16 @@ private func postNotification(_ name: String) {
 
 struct TogglePlayPauseIntent: AppIntent {
     static var title: LocalizedStringResource = "Toggle Play/Pause"
-    func perform() async throws -> some IntentResult { postNotification("com.samuel.nowplaying.playpause"); return .result() }
+    func perform() async throws -> some IntentResult {
+        // Flip the icon right here: WidgetKit refreshes the widget as soon as this returns,
+        // well before the app has heard about the tap, so without this that refresh would
+        // still show the old icon. The app confirms against the real player state after.
+        if let d = UserDefaults(suiteName: groupID) {
+            d.set(!d.bool(forKey: "isPlaying"), forKey: "isPlaying")
+        }
+        postNotification("com.samuel.nowplaying.playpause")
+        return .result()
+    }
 }
 
 struct NextTrackIntent: AppIntent {
@@ -78,17 +86,18 @@ struct NowPlayingProvider: TimelineProvider {
         // date onto that shared data. Decoding the (often >1 MB) cover per entry is what made the
         // widget crawl to update; the images don't change across the hours anyway.
         let shared = loadShared()
-        // One per-minute entry for the next ~2 hours. Each entry carries the (heavy) album/
-        // background image, so the timeline can't be huge — building hundreds of image-bearing
-        // entries overruns the widget's tight memory/time limit and WidgetKit falls back to the
-        // blank placeholder. ~2 hours is a safe runway that still gives the clock room to keep
-        // advancing on its own if a rebuild is briefly throttled. Track/cover freshness comes
-        // from MusicPoller reloading on song change, which also re-bases the clock to "now".
-        let runwayMinutes = 120
+        // One per-minute entry for the next half hour. WidgetKit renders and stores every
+        // entry (with its background image) on each rebuild, at roughly 10 ms apiece — with
+        // 120 entries every song change or button tap took ~1.2 s to show, and back-to-back
+        // rebuilds queued behind each other. 30 keeps a rebuild near 0.3 s, and still leaves
+        // 10 minutes of runway for the clock if the scheduled rebuild is briefly throttled.
+        // Track/cover freshness comes from MusicPoller reloading on song change, which also
+        // re-bases the clock to "now".
+        let runwayMinutes = 30
         let entries = (0..<runwayMinutes).map { min in
             shared.entry(for: Calendar.current.date(byAdding: .minute, value: min, to: minuteStart)!)
         }
-        let reload = Calendar.current.date(byAdding: .minute, value: runwayMinutes - 20, to: minuteStart)!
+        let reload = Calendar.current.date(byAdding: .minute, value: runwayMinutes - 10, to: minuteStart)!
         completion(Timeline(entries: entries, policy: .after(reload)))
     }
 
@@ -133,21 +142,25 @@ struct NowPlayingProvider: TimelineProvider {
         let d = UserDefaults(suiteName: groupID)
         let container = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: groupID)
         // Trust the saved track only while the main app is alive to keep it honest. The app
-        // heartbeats every poll (~1.5 s); if the last beat is old — say after a reboot, before
+        // heartbeats at least once a minute; if the last beat is old — say after a reboot, before
         // the app has launched — the track data in the group is from a previous session, and
         // showing it would mean "now playing" a song that isn't. Clock only, no stale media.
         let heartbeat = d?.double(forKey: "appHeartbeat") ?? 0
         let appAlive = Date().timeIntervalSince1970 - heartbeat < 300
         let title = appAlive ? (d?.string(forKey: "trackTitle") ?? "") : ""
+        let blur = (d?.object(forKey: "backgroundBlur") as? Double) ?? 30
+        // Under a strong blur a smaller image looks identical, and it's far less work to blur
+        // on every redraw. Only a lightly blurred background needs the full-size decode.
+        let heavyBlur = blur >= 10
         // Custom background picture chosen in Settings (overrides the album cover when present).
         let customBackground: NSImage? = container
-            .flatMap { decodeSmall($0.appendingPathComponent("background.jpg"), maxEdge: 1000) }
+            .flatMap { decodeSmall($0.appendingPathComponent("background.jpg"), maxEdge: heavyBlur ? 400 : 1000) }
         // The cover is only ever shown as the background, so when the custom picture is in
         // use there's no reason to decode it at all. Note it is deliberately NOT tied to
         // `title`: the last song's cover should stay as the background even when nothing is
         // playing (including after a reboot) — only the title/buttons row goes away.
         let artwork: NSImage? = customBackground != nil ? nil : container
-            .flatMap { decodeSmall($0.appendingPathComponent("artwork.jpg"), maxEdge: 800) }
+            .flatMap { decodeSmall($0.appendingPathComponent("artwork.jpg"), maxEdge: heavyBlur ? 400 : 800) }
         let size = d?.double(forKey: "clockFontSize") ?? 0
         return SharedState(
             title:   title,
@@ -155,7 +168,7 @@ struct NowPlayingProvider: TimelineProvider {
             album:   appAlive ? (d?.string(forKey: "trackAlbum")  ?? "") : "",
             isPlaying: appAlive && (d?.bool(forKey: "isPlaying") ?? false),
             artwork: artwork, customBackground: customBackground,
-            backgroundBlur: (d?.object(forKey: "backgroundBlur") as? Double) ?? 30,
+            backgroundBlur: blur,
             backgroundPosX: (d?.object(forKey: "backgroundPosX") as? Double) ?? 0.5,
             backgroundPosY: (d?.object(forKey: "backgroundPosY") as? Double) ?? 0.5,
             fontSize:   size == 0 ? 46 : size,
@@ -290,32 +303,13 @@ struct NowPlayingWidgetView: View {
         }
     }
 
-    /// The divider between the two clocks, doubling as a seconds indicator: a thin vertical
-    /// line that fills bottom-to-top over the current minute and resets each minute. Built on
-    /// ProgressView(timerInterval:), which WidgetKit animates live against the clock without
-    /// spending the widget's refresh budget — a per-second timeline would blow that budget.
+    /// The divider between the two clocks. Deliberately static: it used to be a live-filling
+    /// seconds indicator (ProgressView(timerInterval:)), but that made NotificationCenter and
+    /// WindowServer redraw the widget continuously and drained the battery.
     private var secondsLine: some View {
-        let h = entry.fontSize * 1.15
-        let minuteStart = Calendar.current.dateInterval(of: .minute, for: entry.date)?.start ?? entry.date
-        return ZStack {
-            // Always-visible faint track — the line is never gone, it just brightens as it fills.
-            Capsule().fill(Color.white.opacity(0.10))
-            // The live-filling portion on top, brighter, grown by the system second by second.
-            ProgressView(timerInterval: minuteStart...minuteStart.addingTimeInterval(60),
-                         countsDown: false) {
-                EmptyView()
-            } currentValueLabel: {
-                EmptyView()
-            }
-            .labelsHidden()
-            .progressViewStyle(.linear)
-            .tint(.white.opacity(0.42))                   // soft grey, like the dimmer text — not stark white
-            .scaleEffect(x: 1, y: 1.5, anchor: .center)   // fatten the thin system bar (clipped to width below)
-            .frame(width: h)                              // length before rotation
-            .rotationEffect(.degrees(-90))                // on its side: fills bottom→top
-        }
-        .frame(width: 1.5, height: h)
-        .clipShape(Capsule())
+        Capsule()
+            .fill(Color.white.opacity(0.25))
+            .frame(width: 1.5, height: entry.fontSize * 1.15)
     }
 
     private func clockBlock(time: String, city: String, day: Bool) -> some View {
@@ -381,7 +375,7 @@ struct NowPlayingWidget: Widget {
             NowPlayingWidgetView(entry: entry)
         }
         .configurationDisplayName("Now Playing")
-        .description("Apple Music · BER & MDE")
+        .description("What's playing in Apple Music or Spotify, with two world clocks")
         .supportedFamilies([.systemMedium])
     }
 }

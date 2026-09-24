@@ -203,21 +203,11 @@ struct SettingsView: View {
         .frame(width: 340)
     }
 
-    /// Mirror of the widget's seconds indicator, so the preview matches what's on screen.
+    /// Mirror of the widget's static divider, so the preview matches what's on screen.
     private func secondsLine(height: CGFloat) -> some View {
-        let minuteStart = Calendar.current.dateInterval(of: .minute, for: .now)?.start ?? .now
-        return ProgressView(timerInterval: minuteStart...minuteStart.addingTimeInterval(60),
-                            countsDown: false) {
-            EmptyView()
-        } currentValueLabel: {
-            EmptyView()
-        }
-        .labelsHidden()
-        .progressViewStyle(.linear)
-        .tint(.primary.opacity(0.45))
-        .frame(width: height)
-        .rotationEffect(.degrees(-90))
-        .frame(width: 3, height: height)
+        Capsule()
+            .fill(Color.primary.opacity(0.25))
+            .frame(width: 1.5, height: height)
     }
 
     private func clockBlock(time: String, label: String, day: Bool) -> some View {
