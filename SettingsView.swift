@@ -53,7 +53,7 @@ private let cityOptions: [CityOption] = [
 ]
 
 struct SettingsView: View {
-    private static let groupID = "group.samuel.NowPlaying"
+    private static let groupID = "88C626N4HN.samuel.NowPlaying"
     private static let store = UserDefaults(suiteName: groupID)!
 
     /// File in the shared App Group container where the chosen background picture lives.

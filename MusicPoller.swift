@@ -23,7 +23,7 @@ struct TrackInfo {
 
 @MainActor
 class MusicPoller: NSObject {
-    nonisolated static let groupID = "group.samuel.NowPlaying"
+    nonisolated static let groupID = "88C626N4HN.samuel.NowPlaying"
 
     /// Music and Spotify announce every play/pause/track change with a distributed
     /// notification, so the app reacts to those instead of asking the players over and over.

@@ -5,7 +5,7 @@ import ImageIO
 
 // MARK: - Constants
 
-private let groupID    = "group.samuel.NowPlaying"
+private let groupID    = "88C626N4HN.samuel.NowPlaying"
 
 // MARK: - Playback button intents
 

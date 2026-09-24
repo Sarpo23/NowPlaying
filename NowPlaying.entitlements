@@ -4,7 +4,7 @@
 <dict>
     <key>com.apple.security.application-groups</key>
     <array>
-        <string>group.samuel.NowPlaying</string>
+        <string>88C626N4HN.samuel.NowPlaying</string>
     </array>
 </dict>
 </plist>
