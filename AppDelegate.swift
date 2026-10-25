@@ -4,12 +4,16 @@ import SwiftUI
 
 class AppDelegate: NSObject, NSApplicationDelegate {
     private let poller = MusicPoller()
+    private lazy var lockScreenPlayer = LockScreenPlayer(poller: poller)
+    private lazy var screenSaverBridge = ScreenSaverBridge(poller: poller)
     private var settingsWindow: NSWindow?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
         try? SMAppService.mainApp.register()
         poller.start()
+        lockScreenPlayer.start()
+        screenSaverBridge.start()
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
@@ -23,7 +27,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             window.title = "NowPlaying"
             window.styleMask = [.titled, .closable]
             window.isReleasedWhenClosed = false
-            window.setContentSize(NSSize(width: 340, height: 420))
+            window.setContentSize(NSSize(width: 340, height: 520))
             settingsWindow = window
         }
         settingsWindow?.center()

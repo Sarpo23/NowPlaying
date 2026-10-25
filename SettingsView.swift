@@ -73,6 +73,8 @@ struct SettingsView: View {
     @State private var backgroundImage: NSImage?
     @State private var backgroundPosX: Double
     @State private var backgroundPosY: Double
+    @State private var lockScreenPlayer: Bool
+    @State private var lockScreenWallpaper: Bool
 
     init() {
         let d = SettingsView.store
@@ -87,6 +89,8 @@ struct SettingsView: View {
         _backgroundImage = State(wrappedValue: SettingsView.backgroundURL.flatMap { NSImage(contentsOf: $0) })
         _backgroundPosX = State(wrappedValue: (d.object(forKey: "backgroundPosX") as? Double) ?? 0.5)
         _backgroundPosY = State(wrappedValue: (d.object(forKey: "backgroundPosY") as? Double) ?? 0.5)
+        _lockScreenPlayer = State(wrappedValue: (d.object(forKey: LockScreenPlayer.enabledKey) as? Bool) ?? true)
+        _lockScreenWallpaper = State(wrappedValue: (d.object(forKey: LockScreenPlayer.wallpaperEnabledKey) as? Bool) ?? true)
     }
 
     var body: some View {
@@ -188,6 +192,14 @@ struct SettingsView: View {
                         }
                     }
                 }
+
+                Section("Lock Screen") {
+                    Toggle("Show player on the Lock Screen", isOn: $lockScreenPlayer)
+                        .onChange(of: lockScreenPlayer) { _, _ in save() }
+                    Toggle("Album cover as Lock Screen background", isOn: $lockScreenWallpaper)
+                        .onChange(of: lockScreenWallpaper) { _, _ in save() }
+                        .disabled(!lockScreenPlayer)
+                }
             }
             .formStyle(.grouped)
 
@@ -271,6 +283,8 @@ struct SettingsView: View {
         d.set(backgroundBlur, forKey: "backgroundBlur")
         d.set(backgroundPosX, forKey: "backgroundPosX")
         d.set(backgroundPosY, forKey: "backgroundPosY")
+        d.set(lockScreenPlayer, forKey: LockScreenPlayer.enabledKey)
+        d.set(lockScreenWallpaper, forKey: LockScreenPlayer.wallpaperEnabledKey)
         d.synchronize()
         WidgetCenter.shared.reloadAllTimelines()
     }

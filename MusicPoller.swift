@@ -4,11 +4,7 @@ import WidgetKit
 import os.log
 
 private let artLog = Logger(subsystem: "samuel.NowPlaying", category: "artwork")
-
-enum Source: String {
-    case music   = "Music"
-    case spotify = "Spotify"
-}
+private let playbackLog = Logger(subsystem: "samuel.NowPlaying", category: "playback")
 
 struct TrackInfo {
     let title: String
@@ -42,6 +38,10 @@ class MusicPoller: NSObject {
     /// widget hides the track and buttons. See `apply`.
     private static let stopGracePeriod: TimeInterval = 4
 
+    /// How close to a track change a pause must land to count as the player pausing itself.
+    /// See `resumingSelfPause`.
+    private static let selfPauseWindow: TimeInterval = 1.5
+
     private var safetyTimer: Timer?
     private var isPolling = false
     private var pollAgain = false          // an event arrived while a poll was in flight
@@ -61,12 +61,50 @@ class MusicPoller: NSObject {
     /// When the player first reported "nothing playing" while still open (see `apply`).
     private var nothingPlayingSince: Date?
     private var lastSource: Source = .music  // which app the buttons should control
+    private var lastTrackChange = Date.distantPast
+    private var lastUserPlayPause = Date.distantPast  // play/pause pressed in the widget or lock screen
+    private var lastAutoResume = Date.distantPast
     private var notifyTokens: [Int32] = []
+
+    /// The track as of the last poll that got through the stop grace period (nil = nothing).
+    private(set) var current: TrackInfo?
+
+    /// After this long paused (or stopped), the lock screen and screen saver stop showing the
+    /// paused song and leave just the background — a song paused long ago isn't "now playing".
+    nonisolated static let idleAfter: TimeInterval = 10 * 60
+    /// When playback last stopped; nil while playing.
+    private(set) var pausedSince: Date?
+
+    /// The track worth showing right now: nil when nothing is loaded or it's been paused for
+    /// longer than `idleAfter`.
+    var activeTrack: TrackInfo? {
+        guard let current else { return nil }
+        if let pausedSince, Date().timeIntervalSince(pausedSince) >= Self.idleAfter { return nil }
+        return current
+    }
+    /// Called whenever the track, play state or artwork changes — the lock-screen player and
+    /// the screen-saver bridge follow the same events as the widget instead of asking the
+    /// players themselves.
+    private var updateHandlers: [(TrackInfo?) -> Void] = []
+
+    func onUpdate(_ handler: @escaping (TrackInfo?) -> Void) {
+        updateHandlers.append(handler)
+    }
 
     var artworkURL: URL? {
         FileManager.default
             .containerURL(forSecurityApplicationGroupIdentifier: Self.groupID)?
             .appendingPathComponent("artwork.jpg")
+    }
+
+    /// Same cover at near full resolution, for the lock-screen wallpaper (the widget-sized
+    /// copy above would look soft stretched across a whole display).
+    var largeArtworkURL: URL? {
+        artworkURL.map { Self.largeArtworkURL(next: $0) }
+    }
+
+    private nonisolated static func largeArtworkURL(next url: URL) -> URL {
+        url.deletingLastPathComponent().appendingPathComponent("artwork_large.jpg")
     }
 
     func start() {
@@ -122,6 +160,7 @@ class MusicPoller: NSObject {
             notify_register_dispatch(name, &token, DispatchQueue.main) { [weak self] _ in
                 guard let self else { return }
                 let src = "tell application \"\(self.lastSource.rawValue)\" to \(action)"
+                if isPlayPause { self.lastUserPlayPause = Date() }
                 self.executeAppleScript(src, optimisticToggle: isPlayPause)
             }
             notifyTokens.append(token)
@@ -145,6 +184,14 @@ class MusicPoller: NSObject {
             try? await Task.sleep(nanoseconds: 500_000_000)
             await MainActor.run { [weak self] in self?.poll() }
         }
+    }
+
+    /// Sends a player command ("playpause", "next track", "previous track") to whichever app
+    /// is playing. Unlike the widget's Darwin notifications there's no optimistic flip here:
+    /// the widget's shared state wasn't touched, so the polls that follow must see the change.
+    func perform(_ action: String) {
+        if action == "playpause" { lastUserPlayPause = Date() }
+        executeAppleScript("tell application \"\(lastSource.rawValue)\" to \(action)")
     }
 
     // MARK: Polling
@@ -197,22 +244,67 @@ class MusicPoller: NSObject {
             }
         }
         nothingPlayingSince = nil
+        let info = resumingSelfPause(info)
+        current = info
 
         // 1. Track metadata first — and reload right away. This must NEVER wait on the
         //    artwork lookup below, which can take seconds when the cover isn't local and
         //    we fall back to the network. Otherwise the widget keeps showing the previous
         //    song/album until the next track change.
         let isPlaying = info?.isPlaying ?? false
+        updatePausedSince(info)
         if info?.title != lastTitle || isPlaying != lastIsPlaying || !didSyncOnce {
+            if info?.title != lastTitle { lastTrackChange = Date() }
             didSyncOnce   = true
             lastTitle     = info?.title
             lastIsPlaying = isPlaying
             Self.saveToGroup(info)
             WidgetCenter.shared.reloadAllTimelines()
+            updateHandlers.forEach { $0(info) }
         }
 
         // 2. Then chase the artwork separately.
         if let info { chaseArtwork(for: info) }
+    }
+
+    /// Tracks when playback stopped. It's saved with the track's title, so an app restart
+    /// (an update, a reboot) picks up the real pause time for the same paused song instead of
+    /// starting the idle countdown over.
+    private func updatePausedSince(_ info: TrackInfo?) {
+        let store = UserDefaults(suiteName: Self.groupID)
+        if info?.isPlaying == true {
+            pausedSince = nil
+            store?.removeObject(forKey: "pausedSince")
+            return
+        }
+        guard pausedSince == nil else { return }
+        if let saved = store?.double(forKey: "pausedSince"), saved > 0,
+           store?.string(forKey: "pausedTitle") == info?.title {
+            pausedSince = Date(timeIntervalSince1970: saved)
+        } else {
+            pausedSince = Date()
+            store?.set(pausedSince!.timeIntervalSince1970, forKey: "pausedSince")
+            store?.set(info?.title, forKey: "pausedTitle")
+        }
+    }
+
+    /// Music sometimes pauses itself a split second after a skip, with no pause command from
+    /// anyone — the next streamed track (Lossless / Dolby Atmos) isn't ready yet. Seen in ~7 %
+    /// of skips. A pause landing right on a track change while music was playing is taken as
+    /// that and undone, and reported as still playing so nothing flickers to "paused". The
+    /// accepted cost: a pause pressed outside this app in that same instant is undone too.
+    private func resumingSelfPause(_ info: TrackInfo?) -> TrackInfo? {
+        let now = Date()
+        guard let info, !info.isPlaying, lastIsPlaying,
+              info.title != lastTitle || now.timeIntervalSince(lastTrackChange) < Self.selfPauseWindow,
+              now.timeIntervalSince(lastUserPlayPause) > Self.selfPauseWindow,
+              now.timeIntervalSince(lastAutoResume) > Self.selfPauseWindow  // one try per skip
+        else { return info }
+        lastAutoResume = now
+        playbackLog.notice("\(info.source.rawValue, privacy: .public) paused itself on a track change — resuming")
+        executeAppleScript("tell application \"\(info.source.rawValue)\" to play")
+        return TrackInfo(title: info.title, artist: info.artist, album: info.album, isPlaying: true,
+                         source: info.source, artworkURLString: info.artworkURLString)
     }
 
     /// Re-acquires the cover whenever the one on disk doesn't belong to the current track yet.
@@ -241,6 +333,7 @@ class MusicPoller: NSObject {
             if artSaved {
                 self.lastArtTitle = info.title
                 WidgetCenter.shared.reloadAllTimelines()
+                self.updateHandlers.forEach { $0(self.current) }
             } else if self.artAttempts <= Self.artworkRetryDelays.count {
                 let delay = Self.artworkRetryDelays[self.artAttempts - 1]
                 self.nextArtAttempt = Date().addingTimeInterval(delay)
@@ -346,6 +439,90 @@ class MusicPoller: NSObject {
                          isPlaying: p[3] == "playing", source: source, artworkURLString: artURL)
     }
 
+    /// Playback position and track length (both in seconds) for the lock-screen progress bar,
+    /// plus whether the track is a Music favourite (nil for Spotify, which doesn't expose it).
+    /// Read on demand rather than on every poll: only the lock screen shows these.
+    nonisolated static func fetchProgress(from source: Source) -> (position: Double, duration: Double, favorite: Bool?)? {
+        guard isRunning(source) else { return nil }
+        let favoriteField = source == .music ? " & \"|||\" & (favorited of current track as string)" : ""
+        let src = """
+        tell application "\(source.rawValue)"
+            if player state is playing or player state is paused then
+                return (player position as string) & "|||" & (duration of current track as string)\(favoriteField)
+            end if
+        end tell
+        return ""
+        """
+        // Reals come back with the system's decimal separator, which is a comma in Spanish.
+        guard let out = runAppleScript(src)?.replacingOccurrences(of: ",", with: ".") else { return nil }
+        let p = out.components(separatedBy: "|||")
+        guard p.count >= 2, let position = Double(p[0]), var duration = Double(p[1]) else { return nil }
+        if source == .spotify { duration /= 1000 }  // Spotify reports milliseconds
+        let favorite = p.count >= 3 ? p[2] == "true" : nil
+        return (position, duration, favorite)
+    }
+
+    /// One entry per track of the user playlist `playlist`: its album and artist. Feeds the
+    /// screen saver's cover wall. Never launches Music.
+    nonisolated static func playlistAlbums(named playlist: String) -> [(album: String, artist: String)]? {
+        guard isRunning(.music) else { return nil }
+        let src = """
+        tell application "Music"
+            set {als, ars} to {album, artist} of every track of (first user playlist whose name is \(appleScriptQuoted(playlist)))
+        end tell
+        set out to ""
+        repeat with i from 1 to count of als
+            set out to out & (item i of als) & "|||" & (item i of ars) & linefeed
+        end repeat
+        return out
+        """
+        guard let out = runAppleScript(src) else { return nil }
+        return out.split(separator: "\n").compactMap { line in
+            let p = line.components(separatedBy: "|||")
+            return p.count == 2 && !p[0].isEmpty ? (p[0], p[1]) : nil
+        }
+    }
+
+    /// Fetches the cover of `album` by `artist` as found in `playlist`: Music's own artwork
+    /// first, then the iTunes catalog when Music only has a placeholder (streamed tracks).
+    nonisolated static func playlistAlbumArtwork(playlist: String, album: String, artist: String, scratch: URL) -> Data? {
+        guard isRunning(.music) else { return nil }
+        let src = """
+        tell application "Music"
+            try
+                set t to first track of (first user playlist whose name is \(appleScriptQuoted(playlist))) whose album is \(appleScriptQuoted(album)) and artist is \(appleScriptQuoted(artist))
+                set artRaw to raw data of artwork 1 of t
+                set fh to open for access POSIX file \(appleScriptQuoted(scratch.path)) with write permission
+                set eof fh to 0
+                write artRaw to fh
+                close access fh
+                return "ok"
+            on error
+                try
+                    close access fh
+                end try
+            end try
+        end tell
+        return ""
+        """
+        if runAppleScript(src) == "ok", isUsableArtwork(at: scratch), let data = try? Data(contentsOf: scratch) {
+            return data
+        }
+        return fetchITunesArtwork(title: album, artist: artist, album: album)
+    }
+
+    private nonisolated static func appleScriptQuoted(_ s: String) -> String {
+        "\"" + s.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\""
+    }
+
+    /// Marks or unmarks the current Music track as a favourite.
+    func setFavorite(_ favorite: Bool) {
+        guard lastSource == .music else { return }
+        Task.detached(priority: .userInitiated) {
+            _ = MusicPoller.runAppleScript("tell application \"Music\" to set favorited of current track to \(favorite)")
+        }
+    }
+
     /// Minimum byte size for an artwork to be considered "real" (Apple Music hands out
     /// ~220-byte placeholders for streaming tracks that aren't downloaded).
     private nonisolated static let minArtworkBytes = 2000
@@ -421,6 +598,7 @@ class MusicPoller: NSObject {
     /// widget then has to decode and blur for every timeline entry — the main thing that made
     /// updates feel slow. Local Apple Music covers can be 3000×3000 / several MB.
     private nonisolated static let maxArtworkEdge = 800
+    private nonisolated static let maxLargeArtworkEdge = 2400
 
     /// Re-encodes the image at `url` in place as a JPEG no larger than `maxEdge` per side.
     /// Uses ImageIO's thumbnailing, which decodes directly at the target size (fast, low
@@ -443,8 +621,22 @@ class MusicPoller: NSObject {
     /// cover is only replaced once a valid new one exists and never removed beforehand, so
     /// the widget never momentarily loses its background.
     private nonisolated static func install(_ tmp: URL, to url: URL) -> Bool {
-        shrinkInPlace(tmp, maxEdge: maxArtworkEdge)
         let fm = FileManager.default
+        // The large copy goes in first, so it's ready by the time the update for the new
+        // cover goes out.
+        let large = largeArtworkURL(next: url)
+        let largeTmp = url.deletingLastPathComponent().appendingPathComponent("artwork_large_tmp.jpg")
+        try? fm.removeItem(at: largeTmp)
+        if (try? fm.copyItem(at: tmp, to: largeTmp)) != nil {
+            shrinkInPlace(largeTmp, maxEdge: maxLargeArtworkEdge)
+            if fm.fileExists(atPath: large.path) {
+                _ = try? fm.replaceItemAt(large, withItemAt: largeTmp)
+            } else {
+                try? fm.moveItem(at: largeTmp, to: large)
+            }
+        }
+
+        shrinkInPlace(tmp, maxEdge: maxArtworkEdge)
         do {
             if fm.fileExists(atPath: url.path) {
                 _ = try fm.replaceItemAt(url, withItemAt: tmp)
@@ -516,7 +708,7 @@ class MusicPoller: NSObject {
         guard let art100 = chosen?["artworkUrl100"] as? String else { return nil }
 
         // Request a larger version than the default 100×100 thumbnail.
-        let big = art100.replacingOccurrences(of: "100x100bb", with: "600x600bb")
+        let big = art100.replacingOccurrences(of: "100x100bb", with: "1500x1500bb")
         guard let artURL = URL(string: big),
               let data = download(artURL), data.count >= minArtworkBytes else { return nil }
         return data

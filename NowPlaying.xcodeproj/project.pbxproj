@@ -14,6 +14,9 @@
 		3A53EC282FC5088B00F8C5AB /* SwiftUI.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 3A53EC272FC5088B00F8C5AB /* SwiftUI.framework */; };
 		3A53EC352FC5088B00F8C5AB /* NowPlayingWidgetExtension.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 3A53EC232FC5088B00F8C5AB /* NowPlayingWidgetExtension.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		3AFF00022FC5088B00F8C5AB /* AppIntents.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 3AFF00012FC5088B00F8C5AB /* AppIntents.framework */; };
+		3AFF00102FC5088B00F8C5AB /* LockScreenPlayer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3AFF00112FC5088B00F8C5AB /* LockScreenPlayer.swift */; };
+		3AFF00122FC5088B00F8C5AB /* ScreenSaverBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3AFF00132FC5088B00F8C5AB /* ScreenSaverBridge.swift */; };
+		3AFF00142FC5088B00F8C5AB /* PlayerCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3AFF00152FC5088B00F8C5AB /* PlayerCard.swift */; };
 		3AFF00032FC5088B00F8C5AB /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3AFF00042FC5088B00F8C5AB /* SettingsView.swift */; };
 		3AFFAA022FC5088B00F8C5AB /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 3AFFAA012FC5088B00F8C5AB /* Assets.xcassets */; };
 /* End PBXBuildFile section */
@@ -47,6 +50,9 @@
 		3A53EC162FC4FFF600F8C5AB /* AppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppDelegate.swift; sourceTree = "<group>"; };
 		3A53EC182FC4FFF600F8C5AB /* MusicPoller.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MusicPoller.swift; sourceTree = "<group>"; };
 		3A53EC192FC4FFF600F8C5AB /* NowPlayingApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NowPlayingApp.swift; sourceTree = "<group>"; };
+		3AFF00112FC5088B00F8C5AB /* LockScreenPlayer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LockScreenPlayer.swift; sourceTree = "<group>"; };
+		3AFF00132FC5088B00F8C5AB /* ScreenSaverBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScreenSaverBridge.swift; sourceTree = "<group>"; };
+		3AFF00152FC5088B00F8C5AB /* PlayerCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerCard.swift; sourceTree = "<group>"; };
 		3AFF00042FC5088B00F8C5AB /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
 		3AFF00052FC5088B00F8C5AB /* NowPlaying-Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "NowPlaying-Info.plist"; sourceTree = "<group>"; };
 		3A53EC1E2FC4FFF800F8C5AB /* NowPlaying-Bridging-Header.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "NowPlaying-Bridging-Header.h"; sourceTree = "<group>"; };
@@ -105,6 +111,9 @@
 				3A53EC162FC4FFF600F8C5AB /* AppDelegate.swift */,
 				3A53EC182FC4FFF600F8C5AB /* MusicPoller.swift */,
 				3A53EC192FC4FFF600F8C5AB /* NowPlayingApp.swift */,
+				3AFF00112FC5088B00F8C5AB /* LockScreenPlayer.swift */,
+				3AFF00152FC5088B00F8C5AB /* PlayerCard.swift */,
+				3AFF00132FC5088B00F8C5AB /* ScreenSaverBridge.swift */,
 				3AFF00042FC5088B00F8C5AB /* SettingsView.swift */,
 				3AFF00052FC5088B00F8C5AB /* NowPlaying-Info.plist */,
 				3AFFAA012FC5088B00F8C5AB /* Assets.xcassets */,
@@ -246,6 +255,9 @@
 				3A53EC1B2FC4FFF600F8C5AB /* MusicPoller.swift in Sources */,
 				3A53EC1C2FC4FFF600F8C5AB /* NowPlayingApp.swift in Sources */,
 				3AFF00032FC5088B00F8C5AB /* SettingsView.swift in Sources */,
+				3AFF00102FC5088B00F8C5AB /* LockScreenPlayer.swift in Sources */,
+				3AFF00142FC5088B00F8C5AB /* PlayerCard.swift in Sources */,
+				3AFF00122FC5088B00F8C5AB /* ScreenSaverBridge.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
