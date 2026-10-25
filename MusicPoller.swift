@@ -71,7 +71,7 @@ class MusicPoller: NSObject {
 
     /// After this long paused (or stopped), the lock screen and screen saver stop showing the
     /// paused song and leave just the background — a song paused long ago isn't "now playing".
-    nonisolated static let idleAfter: TimeInterval = 10 * 60
+    nonisolated static let idleAfter: TimeInterval = 30 * 60
     /// When playback last stopped; nil while playing.
     private(set) var pausedSince: Date?
 
