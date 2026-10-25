@@ -87,10 +87,11 @@ final class NowPlayingSaverView: ScreenSaverView {
         stateStamp = stamp
 
         let hasTrack = json["hasTrack"] as? Bool ?? false
-        let isPlaying = hasTrack && (json["isPlaying"] as? Bool ?? false)
-        // Nothing playing (stopped, or just paused): the cover wall takes over the background.
-        if !isPlaying { wall.reloadCovers(from: Self.folder.appendingPathComponent("history", isDirectory: true)) }
-        wall.setRunning(!isPlaying)
+        // The app drops the track once it has been paused for a while (`MusicPoller.idleAfter`);
+        // until then a paused song keeps its cover backdrop, like the lock screen does. After
+        // that the cover wall takes over.
+        if !hasTrack { wall.reloadCovers(from: Self.folder.appendingPathComponent("history", isDirectory: true)) }
+        wall.setRunning(!hasTrack)
         withAnimation(.easeInOut(duration: 0.5)) {
             state.hasTrack   = hasTrack
             model.title      = json["title"] as? String ?? ""
@@ -151,10 +152,10 @@ struct SaverRootView: View {
             let screenHeight = NSScreen.screens.first?.frame.height ?? geo.size.height
             let scale = geo.size.height / screenHeight
             ZStack {
-                // Clear when nothing plays, so the cover wall underneath shows through.
-                if state.hasTrack && model.isPlaying { Color.black.transition(.opacity) }
+                // Clear without a track, so the cover wall underneath shows through.
+                if state.hasTrack { Color.black.transition(.opacity) }
                 if state.hasTrack {
-                    if model.isPlaying, let backdrop = state.backdrop {
+                    if let backdrop = state.backdrop {
                         Image(nsImage: backdrop)
                             .resizable()
                             .aspectRatio(contentMode: .fill)
