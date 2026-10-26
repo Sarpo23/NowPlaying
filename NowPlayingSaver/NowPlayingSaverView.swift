@@ -61,6 +61,16 @@ final class NowPlayingSaverView: ScreenSaverView {
         reload()
     }
 
+    /// The host makes one saver per display; size the card and backdrop for this one.
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard let screen = window?.screen, screen != state.screen else { return }
+        state.screen = screen
+        stateStamp = nil
+        coverName = nil
+        reload()
+    }
+
     override var hasConfigureSheet: Bool { false }
     override var configureSheet: NSWindow? { nil }
 
@@ -107,13 +117,14 @@ final class NowPlayingSaverView: ScreenSaverView {
         // Once the Mac is locked the app's lock-screen panel draws the player at this exact
         // spot, on top of the saver — drawing it here too showed a second, stale copy behind
         // it. So the saver keeps only the backdrop then (the settings thumbnail always shows it).
-        state.showsCard = isThumbnail || !(json["locked"] as? Bool ?? false)
+        // The panel lives on the built-in display only, so other displays keep their card.
+        state.showsCard = isThumbnail || !(json["locked"] as? Bool ?? false) || !state.isPrimaryScreen
 
         if let name = json["cover"] as? String, name != coverName {
             let url = Self.folder.appendingPathComponent(name)
             guard let image = NSImage(contentsOf: url) else { return }
             coverName = name
-            let backdrop = Self.backdrop(cover: url)
+            let backdrop = Self.backdrop(cover: url, screen: state.screen)
             withAnimation(.easeInOut(duration: 0.8)) {
                 model.artwork = image
                 state.backdrop = backdrop
@@ -122,9 +133,9 @@ final class NowPlayingSaverView: ScreenSaverView {
     }
 
     /// The same full-screen cover the lock screen gets as its wallpaper, rendered once per
-    /// cover at the main display's pixel size.
-    private static func backdrop(cover: URL) -> NSImage? {
-        let screen = NSScreen.screens.first
+    /// cover at this display's pixel size.
+    private static func backdrop(cover: URL, screen: NSScreen?) -> NSImage? {
+        let screen = screen ?? NSScreen.screens.first
         let scale = screen?.backingScaleFactor ?? 2
         let points = screen?.frame.size ?? CGSize(width: 1728, height: 1117)
         let size = CGSize(width: points.width * scale, height: points.height * scale)
@@ -139,6 +150,12 @@ final class SaverState {
     var hasTrack = false
     var backdrop: NSImage?
     var showsCard = false
+    /// The display this saver instance covers; nil until it's on screen.
+    var screen: NSScreen?
+
+    var isPrimaryScreen: Bool { screen == nil || screen == NSScreen.screens.first }
+    /// Height in points of the display the card is laid out for.
+    var screenHeight: CGFloat? { (screen ?? NSScreen.screens.first)?.frame.height }
 }
 
 struct SaverRootView: View {
@@ -149,7 +166,7 @@ struct SaverRootView: View {
         GeometryReader { geo in
             // Laid out in the lock screen's own points, then scaled to fit — so the small
             // preview in System Settings is a scaled-down copy of the real thing.
-            let screenHeight = NSScreen.screens.first?.frame.height ?? geo.size.height
+            let screenHeight = state.screenHeight ?? geo.size.height
             let scale = geo.size.height / screenHeight
             ZStack {
                 // Clear without a track, so the cover wall underneath shows through.
