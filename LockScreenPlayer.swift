@@ -372,6 +372,17 @@ private final class LockScreenWallpaper {
     init() {
         // Left over from a crash or forced quit while locked.
         if UserDefaults.standard.dictionary(forKey: Self.originalsKey) != nil { restore() }
+        // A display that was off or unplugged at unlock still shows the cover; put its picture
+        // back once it reappears.
+        NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.shownStamp == nil,
+                      UserDefaults.standard.dictionary(forKey: Self.originalsKey) != nil else { return }
+                self.restore()
+            }
+        }
     }
 
     func show(artwork url: URL) {
@@ -407,22 +418,34 @@ private final class LockScreenWallpaper {
     func restore() {
         generation += 1
         shownStamp = nil
-        guard let originals = UserDefaults.standard.dictionary(forKey: Self.originalsKey) as? [String: String]
+        guard var originals = UserDefaults.standard.dictionary(forKey: Self.originalsKey) as? [String: String]
         else { return }
+        let fallback = originals.values.sorted().first
         for screen in NSScreen.screens {
-            guard let path = originals[Self.key(for: screen)] else { continue }
+            let key = Self.key(for: screen)
+            let showsCover = NSWorkspace.shared.desktopImageURL(for: screen)?.path.hasPrefix(folder.path) ?? false
+            // A display without a saved picture (plugged in while locked) only gets one if it's
+            // showing a cover, so it never ends up pointing at a deleted file.
+            guard let path = originals[key] ?? (showsCover ? fallback : nil) else { continue }
             let options = NSWorkspace.shared.desktopImageOptions(for: screen) ?? Self.fillOptions
             try? NSWorkspace.shared.setDesktopImageURL(URL(fileURLWithPath: path), for: screen, options: options)
+            originals[key] = nil
         }
-        UserDefaults.standard.removeObject(forKey: Self.originalsKey)
-        lockLog.notice("desktop picture restored")
-        removeRenderedCovers(except: nil)
+        // Displays that are off or unplugged right now keep their entry (and the cover they
+        // still point at) until they come back.
+        if originals.isEmpty {
+            UserDefaults.standard.removeObject(forKey: Self.originalsKey)
+            removeRenderedCovers(except: nil)
+        } else {
+            UserDefaults.standard.set(originals, forKey: Self.originalsKey)
+        }
+        lockLog.notice("desktop picture restored (\(originals.count, privacy: .public) display(s) pending)")
     }
 
     private func saveOriginalsIfNeeded() {
-        guard UserDefaults.standard.dictionary(forKey: Self.originalsKey) == nil else { return }
-        var originals: [String: String] = [:]
-        for screen in NSScreen.screens {
+        // Merged into what's saved: a display still pending from an earlier lock keeps its entry.
+        var originals = UserDefaults.standard.dictionary(forKey: Self.originalsKey) as? [String: String] ?? [:]
+        for screen in NSScreen.screens where originals[Self.key(for: screen)] == nil {
             guard let url = NSWorkspace.shared.desktopImageURL(for: screen),
                   !url.path.hasPrefix(folder.path) else { continue }
             originals[Self.key(for: screen)] = url.path
@@ -437,9 +460,13 @@ private final class LockScreenWallpaper {
         }
     }
 
+    /// The display's UUID: unlike its display number, it stays the same across reconnects
+    /// and restarts.
     private static func key(for screen: NSScreen) -> String {
-        let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber
-        return number.map { "\($0.uint32Value)" } ?? "main"
+        guard let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber,
+              let uuid = CGDisplayCreateUUIDFromDisplayID(number.uint32Value)?.takeRetainedValue()
+        else { return "main" }
+        return CFUUIDCreateString(nil, uuid) as String
     }
 
     private nonisolated static func render(cover: URL, size: CGSize, to dest: URL) -> Bool {
