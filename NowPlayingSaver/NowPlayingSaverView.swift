@@ -117,8 +117,7 @@ final class NowPlayingSaverView: ScreenSaverView {
         // Once the Mac is locked the app's lock-screen panel draws the player at this exact
         // spot, on top of the saver — drawing it here too showed a second, stale copy behind
         // it. So the saver keeps only the backdrop then (the settings thumbnail always shows it).
-        // The panel lives on the built-in display only, so other displays keep their card.
-        state.showsCard = isThumbnail || !(json["locked"] as? Bool ?? false) || !state.isPrimaryScreen
+        state.showsCard = isThumbnail || !(json["locked"] as? Bool ?? false)
 
         if let name = json["cover"] as? String, name != coverName {
             let url = Self.folder.appendingPathComponent(name)
@@ -153,7 +152,6 @@ final class SaverState {
     /// The display this saver instance covers; nil until it's on screen.
     var screen: NSScreen?
 
-    var isPrimaryScreen: Bool { screen == nil || screen == NSScreen.screens.first }
     /// Height in points of the display the card is laid out for.
     var screenHeight: CGFloat? { (screen ?? NSScreen.screens.first)?.frame.height }
 }
@@ -183,7 +181,7 @@ struct SaverRootView: View {
                     if state.showsCard {
                         LockScreenPlayerView(model: model, showsControls: false) { _ in }
                             .scaleEffect(scale)
-                            // Same spot as the lock-screen panel (see LockScreenPlayer.positionPanel).
+                            // Same spot as the lock-screen panel (see LockScreenPlayer.position(_:on:)).
                             .position(x: geo.size.width / 2,
                                       y: geo.size.height * (1 - LockScreenPlayerView.centerFromBottom))
                             .transition(.opacity)

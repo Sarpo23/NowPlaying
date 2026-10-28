@@ -76,7 +76,8 @@ final class LockScreenPlayer {
     private let poller: MusicPoller
     private let model = LockScreenModel()
     private lazy var skyLight = SkyLightSpace()
-    private var panel: NSPanel?
+    /// One per display, in `NSScreen.screens` order.
+    private var panels: [NSPanel] = []
     private var isLocked = false
     private var resyncTimer: Timer?
     private var artworkStamp: Date?
@@ -118,10 +119,13 @@ final class LockScreenPlayer {
                 MainActor.assumeIsolated { self?.setSaverRunning(false) }
             }
         }
-        // The lock screen spans the main display, which can change when monitors come and go.
+        // Monitors come and go (or sleep) while locked: keep one card per display.
         NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification,
                                                object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.positionPanel() }
+            MainActor.assumeIsolated {
+                guard let self, !self.panels.isEmpty else { return }
+                self.show()
+            }
         }
 
         trackDidChange(poller.current)
@@ -251,9 +255,12 @@ final class LockScreenPlayer {
 
     private func show() {
         hideTask?.cancel()
-        let panel = self.panel ?? makePanel()
-        positionPanel()
-        if !panel.isVisible {
+        let screens = NSScreen.screens
+        while panels.count > screens.count { tearDown(panels.removeLast()) }
+        while panels.count < screens.count { panels.append(makePanel()) }
+        for (panel, screen) in zip(panels, screens) {
+            position(panel, on: screen)
+            guard !panel.isVisible else { continue }
             panel.orderFrontRegardless()
             if !isPreview { skyLight?.adopt(panel) }
         }
@@ -262,18 +269,22 @@ final class LockScreenPlayer {
     }
 
     private func hide() {
-        guard let panel, panel.isVisible else { return }
+        guard !panels.isEmpty else { return }
         withAnimation(.smooth(duration: 0.25)) { model.isShown = false }
         // Unlocking must clear it immediately: the lock-screen space floats over the desktop too.
         hideTask = Task {
             if isLocked { try? await Task.sleep(nanoseconds: 300_000_000) }
             guard !Task.isCancelled else { return }
-            panel.orderOut(nil)
-            // Tear the view down too: a hidden SwiftUI view keeps its animations and timers
-            // running, which cost ~20 % CPU for as long as music played on an unlocked Mac.
-            panel.contentView = nil
-            self.panel = nil
+            panels.forEach(tearDown)
+            panels = []
         }
+    }
+
+    /// Tears the view down too: a hidden SwiftUI view keeps its animations and timers running,
+    /// which cost ~20 % CPU for as long as music played on an unlocked Mac.
+    private func tearDown(_ panel: NSPanel) {
+        panel.orderOut(nil)
+        panel.contentView = nil
     }
 
     private func makePanel() -> NSPanel {
@@ -290,14 +301,12 @@ final class LockScreenPlayer {
         panel.animationBehavior = .none
         let root = LockScreenPlayerView(model: model) { [weak self] in self?.send($0) }
         panel.contentView = FirstMouseHostingView(rootView: root)
-        self.panel = panel
         return panel
     }
 
-    /// Centres the player on the main display, a little below the middle: clear of the big
-    /// clock above and of the user picture and password field below.
-    private func positionPanel() {
-        guard let panel, let screen = NSScreen.screens.first else { return }
+    /// Centres the player on `screen`, a little below the middle: clear of the big clock above
+    /// and of the user picture and password field below.
+    private func position(_ panel: NSPanel, on screen: NSScreen) {
         let size = LockScreenPlayerView.windowSize
         let frame = screen.frame
         let centerY = frame.minY + frame.height * LockScreenPlayerView.centerFromBottom
