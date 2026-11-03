@@ -75,6 +75,7 @@ struct SettingsView: View {
     @State private var backgroundPosY: Double
     @State private var lockScreenPlayer: Bool
     @State private var lockScreenWallpaper: Bool
+    @State private var wallPlaylist: String
 
     init() {
         let d = SettingsView.store
@@ -91,6 +92,7 @@ struct SettingsView: View {
         _backgroundPosY = State(wrappedValue: (d.object(forKey: "backgroundPosY") as? Double) ?? 0.5)
         _lockScreenPlayer = State(wrappedValue: (d.object(forKey: LockScreenPlayer.enabledKey) as? Bool) ?? true)
         _lockScreenWallpaper = State(wrappedValue: (d.object(forKey: LockScreenPlayer.wallpaperEnabledKey) as? Bool) ?? true)
+        _wallPlaylist = State(wrappedValue: ScreenSaverBridge.wallPlaylist)
     }
 
     var body: some View {
@@ -200,8 +202,28 @@ struct SettingsView: View {
                         .onChange(of: lockScreenWallpaper) { _, _ in save() }
                         .disabled(!lockScreenPlayer)
                 }
+
+                Section {
+                    TextField("Playlist", text: $wallPlaylist, prompt: Text(ScreenSaverBridge.defaultWallPlaylist))
+                        .onSubmit { saveWallPlaylist() }
+                } header: {
+                    Text("Screen Saver Cover Wall")
+                } footer: {
+                    Text("Apple Music playlist whose covers fill the screen saver when nothing is playing. Press Return to apply.")
+                }
             }
             .formStyle(.grouped)
+
+            Button {
+                startScreenSaver()
+            } label: {
+                Label("Start Screen Saver", systemImage: "sparkles.tv")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
+            .padding(.horizontal, 16)
+            .padding(.bottom, 10)
 
             Button(role: .destructive) {
                 NSApplication.shared.terminate(nil)
@@ -272,6 +294,15 @@ struct SettingsView: View {
         }
     }
 
+    /// Stores the cover-wall playlist and resyncs the wall. Only on Return, so a half-typed
+    /// name never triggers a sync.
+    private func saveWallPlaylist() {
+        let name = wallPlaylist.trimmingCharacters(in: .whitespacesAndNewlines)
+        SettingsView.store.set(name, forKey: ScreenSaverBridge.wallPlaylistKey)
+        wallPlaylist = name.isEmpty ? ScreenSaverBridge.defaultWallPlaylist : name
+        NotificationCenter.default.post(name: ScreenSaverBridge.wallPlaylistDidChange, object: nil)
+    }
+
     private func save() {
         let d = SettingsView.store
         d.set(fontSize,       forKey: "clockFontSize")
@@ -287,6 +318,16 @@ struct SettingsView: View {
         d.set(lockScreenWallpaper, forKey: LockScreenPlayer.wallpaperEnabledKey)
         d.synchronize()
         WidgetCenter.shared.reloadAllTimelines()
+    }
+
+    /// Closes this window and starts the screen saver right away. The short pause lets the
+    /// window finish closing first, so the saver isn't dismissed by the click that started it.
+    private func startScreenSaver() {
+        NSApp.keyWindow?.close()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+            let engine = URL(fileURLWithPath: "/System/Library/CoreServices/ScreenSaverEngine.app")
+            NSWorkspace.shared.openApplication(at: engine, configuration: .init())
+        }
     }
 
     /// Let the user pick an image, then copy it as JPEG into the shared container.

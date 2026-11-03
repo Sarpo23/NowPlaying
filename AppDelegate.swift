@@ -27,7 +27,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             window.title = "NowPlaying"
             window.styleMask = [.titled, .closable]
             window.isReleasedWhenClosed = false
-            window.setContentSize(NSSize(width: 340, height: 520))
+            window.setContentSize(NSSize(width: 340, height: 650))
             settingsWindow = window
         }
         settingsWindow?.center()

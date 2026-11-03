@@ -19,13 +19,22 @@ final class ScreenSaverBridge {
     /// One small cover per album of the user's chosen playlist, for the saver's cover wall
     /// when nothing is playing. Must match the saver's `historyFolder`.
     nonisolated static let historyFolder = folder.appendingPathComponent("history", isDirectory: true)
-    /// The playlist whose albums make up the wall.
-    nonisolated static let wallPlaylist = "Llamase 12"
+    /// The Apple Music playlist whose albums make up the wall, chosen in Settings.
+    nonisolated static let wallPlaylistKey = "wallPlaylist"
+    nonisolated static let defaultWallPlaylist = "Llamase 12"
+    /// Posted by Settings when the playlist name changes, so the wall resyncs right away.
+    nonisolated static let wallPlaylistDidChange = Notification.Name("NowPlayingWallPlaylistDidChange")
+    nonisolated static var wallPlaylist: String {
+        let name = UserDefaults(suiteName: MusicPoller.groupID)?.string(forKey: wallPlaylistKey)?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return name.isEmpty ? defaultWallPlaylist : name
+    }
     private static let historyEdge = 512
     /// Picks up songs added to (or removed from) the playlist.
     private static let wallSyncInterval: TimeInterval = 30 * 60
     private var wallSyncTimer: Timer?
     private var isSyncingWall = false
+    private var syncWallAgain = false   // playlist changed while a sync was running
     private var idleTimer: Timer?
 
     private let poller: MusicPoller
@@ -67,17 +76,29 @@ final class ScreenSaverBridge {
             MainActor.assumeIsolated { self?.syncWallCovers() }
         }
         wallSyncTimer?.tolerance = 120
+        NotificationCenter.default.addObserver(forName: Self.wallPlaylistDidChange, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.syncWallCovers() }
+        }
     }
 
     /// Mirrors the albums of `wallPlaylist` into `historyFolder`: covers for new albums are
     /// fetched one at a time in the background, and albums no longer in the playlist dropped.
     /// Does nothing while Music isn't running, rather than wiping the wall.
     private func syncWallCovers() {
-        guard !isSyncingWall else { return }
+        guard !isSyncingWall else { syncWallAgain = true; return }
         isSyncingWall = true
+        let playlist = Self.wallPlaylist
         Task.detached(priority: .background) {
-            defer { Task { @MainActor in self.isSyncingWall = false } }
-            guard let tracks = MusicPoller.playlistAlbums(named: Self.wallPlaylist) else { return }
+            defer {
+                Task { @MainActor in
+                    self.isSyncingWall = false
+                    if self.syncWallAgain { self.syncWallAgain = false; self.syncWallCovers() }
+                }
+            }
+            guard let tracks = MusicPoller.playlistAlbums(named: playlist) else {
+                saverLog.notice("cover wall: playlist \(playlist, privacy: .public) not found or Music not running")
+                return
+            }
             let fm = FileManager.default
             var wanted: [String: (album: String, artist: String)] = [:]
             for track in tracks {
@@ -89,7 +110,7 @@ final class ScreenSaverBridge {
             for (name, track) in wanted {
                 let dest = Self.historyFolder.appendingPathComponent(name)
                 guard !fm.fileExists(atPath: dest.path),
-                      let data = MusicPoller.playlistAlbumArtwork(playlist: Self.wallPlaylist, album: track.album,
+                      let data = MusicPoller.playlistAlbumArtwork(playlist: playlist, album: track.album,
                                                                   artist: track.artist, scratch: scratch),
                       Self.storeThumbnail(of: data, at: dest) else { continue }
                 added += 1
