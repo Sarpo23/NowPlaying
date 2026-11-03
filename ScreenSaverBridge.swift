@@ -19,6 +19,18 @@ final class ScreenSaverBridge {
     /// One small cover per album of the user's chosen playlist, for the saver's cover wall
     /// when nothing is playing. Must match the saver's `historyFolder`.
     nonisolated static let historyFolder = folder.appendingPathComponent("history", isDirectory: true)
+    /// One cover per album the user has actually played (Apple Music or Spotify), newest kept.
+    /// Mirrored into `historyFolder` when the wall is set to "songs I've played".
+    nonisolated static let playedFolder = folder.appendingPathComponent("played", isDirectory: true)
+    private static let maxPlayedCovers = 200
+
+    /// Where the wall's covers come from, chosen in Settings.
+    enum WallSource: String { case playlist, played }
+    nonisolated static let wallSourceKey = "wallSource"
+    nonisolated static var wallSource: WallSource {
+        UserDefaults(suiteName: MusicPoller.groupID)?.string(forKey: wallSourceKey)
+            .flatMap(WallSource.init(rawValue:)) ?? .playlist
+    }
     /// The Apple Music playlist whose albums make up the wall, chosen in Settings.
     nonisolated static let wallPlaylistKey = "wallPlaylist"
     nonisolated static let defaultWallPlaylist = "Llamase 12"
@@ -35,6 +47,7 @@ final class ScreenSaverBridge {
     private var wallSyncTimer: Timer?
     private var isSyncingWall = false
     private var syncWallAgain = false   // playlist changed while a sync was running
+    private var lastPlayedCover: String?  // album file last recorded into `playedFolder`
     private var idleTimer: Timer?
 
     private let poller: MusicPoller
@@ -56,6 +69,7 @@ final class ScreenSaverBridge {
 
     func start() {
         try? FileManager.default.createDirectory(at: Self.historyFolder, withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(at: Self.playedFolder, withIntermediateDirectories: true)
         poller.onUpdate { [weak self] _ in self?.publish() }
         // Positions go stale between track changes, so refresh as the saver comes up; and the
         // saver needs to know when the Mac locks (see `isLocked`).
@@ -88,12 +102,17 @@ final class ScreenSaverBridge {
         guard !isSyncingWall else { syncWallAgain = true; return }
         isSyncingWall = true
         let playlist = Self.wallPlaylist
+        let source = Self.wallSource
         Task.detached(priority: .background) {
             defer {
                 Task { @MainActor in
                     self.isSyncingWall = false
                     if self.syncWallAgain { self.syncWallAgain = false; self.syncWallCovers() }
                 }
+            }
+            if source == .played {
+                Self.mirrorPlayedCovers()
+                return
             }
             guard let tracks = MusicPoller.playlistAlbums(named: playlist) else {
                 saverLog.notice("cover wall: playlist \(playlist, privacy: .public) not found or Music not running")
@@ -129,6 +148,7 @@ final class ScreenSaverBridge {
         generation += 1
         let gen = generation
         copyCoverIfChanged()
+        recordPlayedCover()
         idleTimer?.invalidate()
         guard let info = poller.activeTrack else {
             write(["hasTrack": false, "locked": isLocked])
@@ -186,6 +206,52 @@ final class ScreenSaverBridge {
         for file in files where file.lastPathComponent.hasPrefix("cover-") && file.lastPathComponent != name {
             try? fm.removeItem(at: file)
         }
+    }
+
+    /// Saves the playing album's cover into `playedFolder` once its artwork has landed (works
+    /// the same for Apple Music and Spotify, since both go through the poller's artwork.jpg).
+    /// Replaying an album bumps it to newest; beyond `maxPlayedCovers` the oldest are dropped.
+    private func recordPlayedCover() {
+        guard let info = poller.current, info.isPlaying, !info.album.isEmpty,
+              poller.lastArtTitle == info.title, let art = poller.artworkURL else { return }
+        let name = Self.coverFileName(album: info.album, artist: info.artist)
+        guard name != lastPlayedCover else { return }
+        lastPlayedCover = name
+        let mirror = Self.wallSource == .played
+        Task.detached(priority: .background) {
+            let fm = FileManager.default
+            let dest = Self.playedFolder.appendingPathComponent(name)
+            if fm.fileExists(atPath: dest.path) {
+                try? fm.setAttributes([.modificationDate: Date()], ofItemAtPath: dest.path)
+            } else {
+                guard let data = try? Data(contentsOf: art), Self.storeThumbnail(of: data, at: dest) else { return }
+            }
+            let files = (try? fm.contentsOfDirectory(at: Self.playedFolder,
+                                                     includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
+            if files.count > Self.maxPlayedCovers {
+                let byAge = files.sorted {
+                    let a = (try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+                    let b = (try? $1.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+                    return a < b
+                }
+                byAge.prefix(files.count - Self.maxPlayedCovers).forEach { try? fm.removeItem(at: $0) }
+            }
+            if mirror { Self.mirrorPlayedCovers() }
+        }
+    }
+
+    /// Makes `historyFolder` (what the saver shows) match `playedFolder`.
+    nonisolated private static func mirrorPlayedCovers() {
+        let fm = FileManager.default
+        let played = Set((try? fm.contentsOfDirectory(atPath: playedFolder.path)) ?? [])
+        let shown = Set((try? fm.contentsOfDirectory(atPath: historyFolder.path)) ?? [])
+        for name in played.subtracting(shown) {
+            try? fm.copyItem(at: playedFolder.appendingPathComponent(name), to: historyFolder.appendingPathComponent(name))
+        }
+        for name in shown.subtracting(played) {
+            try? fm.removeItem(at: historyFolder.appendingPathComponent(name))
+        }
+        saverLog.notice("cover wall: \(played.count, privacy: .public) played albums")
     }
 
     /// A stable file name per album. Grouped by main artist: tracks of one album often each

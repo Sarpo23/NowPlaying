@@ -52,7 +52,7 @@ class MusicPoller: NSObject {
     /// "nothing playing now" vs. "nothing playing in memory" looks like no change — which left
     /// the widget showing a song from before shutdown.
     private var didSyncOnce = false
-    private var lastArtTitle: String?      // title the current artwork.jpg belongs to
+    private(set) var lastArtTitle: String?  // title the current artwork.jpg belongs to
     private var artChaseTitle: String?     // track the artwork attempts below belong to
     private var artAttempts = 0
     private var nextArtAttempt = Date.distantPast

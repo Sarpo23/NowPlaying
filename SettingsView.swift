@@ -76,6 +76,7 @@ struct SettingsView: View {
     @State private var lockScreenPlayer: Bool
     @State private var lockScreenWallpaper: Bool
     @State private var wallPlaylist: String
+    @State private var wallSource: String
 
     init() {
         let d = SettingsView.store
@@ -93,6 +94,7 @@ struct SettingsView: View {
         _lockScreenPlayer = State(wrappedValue: (d.object(forKey: LockScreenPlayer.enabledKey) as? Bool) ?? true)
         _lockScreenWallpaper = State(wrappedValue: (d.object(forKey: LockScreenPlayer.wallpaperEnabledKey) as? Bool) ?? true)
         _wallPlaylist = State(wrappedValue: ScreenSaverBridge.wallPlaylist)
+        _wallSource = State(wrappedValue: ScreenSaverBridge.wallSource.rawValue)
     }
 
     var body: some View {
@@ -204,12 +206,21 @@ struct SettingsView: View {
                 }
 
                 Section {
-                    TextField("Playlist", text: $wallPlaylist, prompt: Text(ScreenSaverBridge.defaultWallPlaylist))
-                        .onSubmit { saveWallPlaylist() }
+                    Picker("Covers from", selection: $wallSource) {
+                        Text("Apple Music playlist").tag(ScreenSaverBridge.WallSource.playlist.rawValue)
+                        Text("Albums I've played").tag(ScreenSaverBridge.WallSource.played.rawValue)
+                    }
+                    .onChange(of: wallSource) { _, _ in saveWallSource() }
+                    if wallSource == ScreenSaverBridge.WallSource.playlist.rawValue {
+                        TextField("Playlist", text: $wallPlaylist, prompt: Text(ScreenSaverBridge.defaultWallPlaylist))
+                            .onSubmit { saveWallPlaylist() }
+                    }
                 } header: {
                     Text("Screen Saver Cover Wall")
                 } footer: {
-                    Text("Apple Music playlist whose covers fill the screen saver when nothing is playing. Press Return to apply.")
+                    Text(wallSource == ScreenSaverBridge.WallSource.played.rawValue
+                         ? "Covers of the albums you play in Apple Music or Spotify fill the screen saver when nothing is playing. It fills up as you listen."
+                         : "Apple Music playlist whose covers fill the screen saver when nothing is playing. Press Return to apply.")
                 }
             }
             .formStyle(.grouped)
@@ -296,6 +307,11 @@ struct SettingsView: View {
 
     /// Stores the cover-wall playlist and resyncs the wall. Only on Return, so a half-typed
     /// name never triggers a sync.
+    private func saveWallSource() {
+        SettingsView.store.set(wallSource, forKey: ScreenSaverBridge.wallSourceKey)
+        NotificationCenter.default.post(name: ScreenSaverBridge.wallPlaylistDidChange, object: nil)
+    }
+
     private func saveWallPlaylist() {
         let name = wallPlaylist.trimmingCharacters(in: .whitespacesAndNewlines)
         SettingsView.store.set(name, forKey: ScreenSaverBridge.wallPlaylistKey)
