@@ -18,7 +18,11 @@ final class LockScreenModel {
     var artist = ""
     var isPlaying = false
     var source: Source = .music
-    var artwork: NSImage?
+    var album = ""
+    /// Set through `setArtwork`, which keeps the glow in step.
+    private(set) var artwork: NSImage?
+    /// The cover's colours blurred outwards, drawn behind it (see `CoverGlow`).
+    private(set) var glow: NSImage?
     /// nil until known, and for Spotify, which doesn't expose favourites.
     var isFavorite: Bool?
     /// SF Symbol for where the sound is going (AirPods, the Mac's speakers, AirPlay…).
@@ -36,6 +40,11 @@ final class LockScreenModel {
     /// buttons there could never be pressed.
     var hidesControls = false
 
+    func setArtwork(_ image: NSImage) {
+        artwork = image
+        glow = CoverGlow.image(for: image, side: LockScreenPlayerView.artworkSize)
+    }
+
     func elapsed(at date: Date) -> Double {
         guard isPlaying else { return position }
         return min(position + date.timeIntervalSince(positionDate), duration)
@@ -44,33 +53,136 @@ final class LockScreenModel {
 
 // MARK: - Backdrop
 
-/// The full-screen cover behind the player: the cover filling `size` (cropping the overflow),
-/// softened only as much as the upscale needs, with a gentle shade at the top so the system
-/// clock stays readable on bright art.
+/// The full-screen backdrop behind the player: the cover dissolved into a soft field of its own
+/// colours (like Music's full-screen player), so the sharp cover on the card is the one thing
+/// in focus. On top of the colours sits a fixed shading — a vignette that deepens towards the
+/// edges and the top, keeping the system clock and the card readable on bright covers, and a
+/// fine grain that keeps the smooth gradients from banding.
+///
+/// The lock screen gets both baked into one picture (`image`); the screen saver draws them as
+/// separate layers (`field` under `shading`) so the colours can drift under the shading.
 enum CoverBackdrop {
-    nonisolated static func image(cover: URL, size: CGSize) -> CIImage? {
+    /// Colour management is off on purpose: the shading is then blended in display space, the
+    /// way Core Animation blends the saver's layers, so both come out the same.
+    nonisolated static let context = CIContext(options: [.workingColorSpace: NSNull()])
+
+    /// The colour field is rendered at this fraction of the screen and scaled up: it has no
+    /// detail to lose, and it's a fraction of the work and the memory.
+    nonisolated static let fieldScale: CGFloat = 0.25
+
+    /// The cover's colours filling a screen of `size`, at `fieldScale` of that size.
+    nonisolated static func field(cover: URL, size: CGSize) -> CIImage? {
         guard let source = CIImage(contentsOf: cover, options: [.applyOrientationProperty: true])
         else { return nil }
-        let scale = max(size.width / source.extent.width, size.height / source.extent.height)
-        var image = source.applyingFilter("CILanczosScaleTransform",
-                                          parameters: [kCIInputScaleKey: scale, kCIInputAspectRatioKey: 1])
-        if scale > 1.5 {
-            image = image.clampedToExtent().applyingGaussianBlur(sigma: (scale - 1) * 1.2)
-        }
+        let small = CGSize(width: size.width * fieldScale, height: size.height * fieldScale)
+        let scale = max(small.width / source.extent.width, small.height / source.extent.height)
+        let blurred = source
+            .applyingFilter("CILanczosScaleTransform",
+                            parameters: [kCIInputScaleKey: scale, kCIInputAspectRatioKey: 1])
+            .clampedToExtent()
+            .applyingGaussianBlur(sigma: max(small.width, small.height) * 0.035)
+            .applyingFilter("CIColorControls", parameters: [
+                kCIInputSaturationKey: 1.2, kCIInputBrightnessKey: -0.04, kCIInputContrastKey: 1.05,
+            ])
         let full = source.extent.applying(CGAffineTransform(scaleX: scale, y: scale))
-        let crop = CGRect(x: full.midX - size.width / 2, y: full.midY - size.height / 2,
-                          width: size.width, height: size.height)
-        image = image.cropped(to: crop)
+        let crop = CGRect(x: full.midX - small.width / 2, y: full.midY - small.height / 2,
+                          width: small.width, height: small.height)
+        let field = blurred.cropped(to: crop)
             .transformed(by: CGAffineTransform(translationX: -crop.minX, y: -crop.minY))
+        // Light covers are dimmed just enough for the white text and the system clock to
+        // stay readable; dark and mid-toned ones are left as bright as they are.
+        let dim = min(1, max(dimFloor, readableBrightness / max(brightness(of: field), 0.01)))
+        guard dim < 1 else { return field }
+        return field.applyingFilter("CIColorMatrix", parameters: [
+            "inputRVector": CIVector(x: dim, y: 0, z: 0, w: 0),
+            "inputGVector": CIVector(x: 0, y: dim, z: 0, w: 0),
+            "inputBVector": CIVector(x: 0, y: 0, z: dim, w: 0),
+        ])
+    }
 
-        let shade = CIFilter(name: "CILinearGradient", parameters: [
+    /// The brightest a field's average may be (0…1, display values) before it gets dimmed…
+    private nonisolated static let readableBrightness: CGFloat = 0.46
+    /// …and the most it is ever dimmed by, so even a white cover keeps some glow.
+    private nonisolated static let dimFloor: CGFloat = 0.68
+
+    /// Average brightness of `image`, 0…1.
+    private nonisolated static func brightness(of image: CIImage) -> CGFloat {
+        let average = image.applyingFilter("CIAreaAverage", parameters: [kCIInputExtentKey: CIVector(cgRect: image.extent)])
+        var pixel = [UInt8](repeating: 0, count: 4)
+        context.render(average, toBitmap: &pixel, rowBytes: 4, bounds: CGRect(x: 0, y: 0, width: 1, height: 1),
+                       format: .RGBA8, colorSpace: nil)
+        return (0.299 * CGFloat(pixel[0]) + 0.587 * CGFloat(pixel[1]) + 0.114 * CGFloat(pixel[2])) / 255
+    }
+
+    /// What lies over the colours, transparent elsewhere: vignette, top shade and grain.
+    nonisolated static func shading(size: CGSize) -> CIImage {
+        let bounds = CGRect(origin: .zero, size: size)
+        var image = CIImage.empty()
+        // Darker towards the edges, centred on the card.
+        if let vignette = CIFilter(name: "CIRadialGradient", parameters: [
+            "inputCenter": CIVector(x: size.width / 2, y: size.height * LockScreenPlayerView.centerFromBottom),
+            "inputRadius0": min(size.width, size.height) * 0.2,
+            "inputRadius1": hypot(size.width, size.height) * 0.55,
+            "inputColor0": CIColor(red: 0, green: 0, blue: 0, alpha: 0.05),
+            "inputColor1": CIColor(red: 0, green: 0, blue: 0, alpha: 0.48),
+        ])?.outputImage {
+            image = vignette.cropped(to: bounds)
+        }
+        // A little more at the top for the clock.
+        if let shade = CIFilter(name: "CILinearGradient", parameters: [
             "inputPoint0": CIVector(x: 0, y: size.height),
-            "inputPoint1": CIVector(x: 0, y: size.height * 0.55),
-            "inputColor0": CIColor(red: 0, green: 0, blue: 0, alpha: 0.4),
+            "inputPoint1": CIVector(x: 0, y: size.height * 0.6),
+            "inputColor0": CIColor(red: 0, green: 0, blue: 0, alpha: 0.2),
             "inputColor1": CIColor(red: 0, green: 0, blue: 0, alpha: 0),
-        ])?.outputImage?.cropped(to: CGRect(origin: .zero, size: size))
-        if let shade { image = shade.composited(over: image) }
-        return image
+        ])?.outputImage {
+            image = shade.cropped(to: bounds).composited(over: image)
+        }
+        // Grain: grey noise, one speck per pixel, barely there.
+        if let noise = CIFilter(name: "CIRandomGenerator")?.outputImage {
+            let luminance = CIVector(x: 1, y: 0, z: 0, w: 0)
+            // (The generator's alpha is noise too; fix it first, or un-premultiplying by it makes sparks.)
+            let grain = noise.settingAlphaOne(in: bounds).cropped(to: bounds).applyingFilter("CIColorMatrix", parameters: [
+                "inputRVector": luminance, "inputGVector": luminance, "inputBVector": luminance,
+                "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 0),
+                "inputBiasVector": CIVector(x: 0, y: 0, z: 0, w: grainOpacity),
+            ])
+            image = grain.composited(over: image)
+        }
+        return image.cropped(to: bounds)
+    }
+
+    private nonisolated static let grainOpacity: CGFloat = 0.055
+
+    /// Colours and shading in one picture of `size`, for the lock screen's wallpaper.
+    nonisolated static func image(cover: URL, size: CGSize) -> CIImage? {
+        guard let field = field(cover: cover, size: size) else { return nil }
+        let colours = field.transformed(by: CGAffineTransform(scaleX: 1 / fieldScale, y: 1 / fieldScale))
+        return shading(size: size).composited(over: colours).cropped(to: CGRect(origin: .zero, size: size))
+    }
+}
+
+// MARK: - Glow
+
+/// The cover's own colours spilling out from behind it, as if it lit the backdrop. Rendered
+/// once per cover into a picture: a live blur would be redone on every frame the waveform
+/// bars animate.
+enum CoverGlow {
+    /// How far the glow reaches beyond the cover, in points.
+    static let reach: CGFloat = 90
+
+    /// A picture `side + 2 * reach` points square, with the glow of a `side`-point cover in
+    /// its middle.
+    static func image(for art: NSImage, side: CGFloat) -> NSImage? {
+        guard let cg = art.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
+        let px: CGFloat = 0.5                           // pixels per point: it's all blur
+        let cover = CIImage(cgImage: cg).transformed(by: CGAffineTransform(
+            scaleX: side * px / CGFloat(cg.width), y: side * px / CGFloat(cg.height)))
+        let glow = cover
+            .applyingGaussianBlur(sigma: reach * px / 3)
+            .applyingFilter("CIColorControls", parameters: [kCIInputSaturationKey: 1.35])
+        let rect = cover.extent.insetBy(dx: -reach * px, dy: -reach * px)
+        guard let out = CoverBackdrop.context.createCGImage(glow, from: rect) else { return nil }
+        return NSImage(cgImage: out, size: NSSize(width: side + reach * 2, height: side + reach * 2))
     }
 }
 
@@ -81,16 +193,17 @@ enum LockScreenCommand { case playPause, next, previous, favorite }
 /// The cover on its own, large, with a compact glass control bar underneath — the layout of
 /// iOS's lock-screen player, sized for a Mac display.
 struct LockScreenPlayerView: View {
-    private static let artworkSize: CGFloat = 420
+    static let artworkSize: CGFloat = 440
     private static var barWidth: CGFloat { artworkSize }
-    private static let spacing: CGFloat = 14
-    private static let barHeight: CGFloat = 104
+    private static let spacing: CGFloat = 18
+    private static let barHeight: CGFloat = 132
     /// Bar height without the buttons row (screen saver).
-    private static let compactBarHeight: CGFloat = 62
-    private static let shadowRoom: CGFloat = 60
+    private static let compactBarHeight: CGFloat = 90
+    /// Room around the card for its shadow and the cover's glow.
+    private static var shadowRoom: CGFloat { CoverGlow.reach }
     /// Where the player's centre sits, as a fraction of the screen height from the bottom: a
     /// little below the middle, clear of the system clock above and the user picture below.
-    static let centerFromBottom: CGFloat = 0.42
+    nonisolated static let centerFromBottom: CGFloat = 0.42
     static var windowSize: CGSize {
         CGSize(width: artworkSize + shadowRoom * 2,
                height: artworkSize + spacing + barHeight + shadowRoom * 2)
@@ -125,7 +238,10 @@ struct LockScreenPlayerView: View {
                     .resizable()
                     .interpolation(.high)
                     .aspectRatio(contentMode: .fill)
-                    .transition(.opacity)
+                    // A new song's cover grows into place over the old one as it fades.
+                    .id(ObjectIdentifier(art))
+                    .transition(.asymmetric(insertion: .scale(scale: 0.9).combined(with: .opacity),
+                                            removal: .opacity))
             } else {
                 LinearGradient(colors: [Color(white: 0.32), Color(white: 0.16)],
                                startPoint: .topLeading, endPoint: .bottomTrailing)
@@ -135,13 +251,30 @@ struct LockScreenPlayerView: View {
             }
         }
         .frame(width: Self.artworkSize, height: Self.artworkSize)
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(.white.opacity(0.1), lineWidth: 0.5)
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(.white.opacity(0.14), lineWidth: 0.5)
         }
-        .shadow(color: .black.opacity(model.isPlaying ? 0.5 : 0.3), radius: model.isPlaying ? 30 : 14,
-                y: model.isPlaying ? 18 : 8)
+        // A tight contact shadow plus a wide soft one, so the cover lifts off the backdrop…
+        .shadow(color: .black.opacity(model.isPlaying ? 0.3 : 0.2), radius: 4, y: 2)
+        .shadow(color: .black.opacity(model.isPlaying ? 0.3 : 0.25), radius: model.isPlaying ? 30 : 16,
+                y: model.isPlaying ? 18 : 10)
+        // …and its own colours glowing out from behind it, stronger while it plays.
+        .background {
+            if let glow = model.glow {
+                Image(nsImage: glow)
+                    .resizable()
+                    .frame(width: Self.artworkSize + CoverGlow.reach * 2,
+                           height: Self.artworkSize + CoverGlow.reach * 2)
+                    .offset(y: 20)
+                    .opacity(model.isPlaying ? 0.85 : 0.4)
+                    .id(ObjectIdentifier(glow))
+                    .transition(.opacity)
+                    .allowsHitTesting(false)
+            }
+        }
+        .animation(.spring(response: 0.8, dampingFraction: 0.85), value: model.artwork.map(ObjectIdentifier.init))
         // Like Music's own player: the cover sits back a little while paused.
         .scaleEffect(model.isPlaying ? 1 : 0.9)
         .animation(.spring(response: 0.5, dampingFraction: 0.72), value: model.isPlaying)
@@ -150,16 +283,22 @@ struct LockScreenPlayerView: View {
     private var controlBar: some View {
         VStack(spacing: 7) {
             ZStack {
-                VStack(spacing: 1) {
+                VStack(spacing: 2) {
                     Text(model.title)
-                        .font(.system(size: 12, weight: .semibold))
+                        .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(.white)
                     Text(model.artist)
-                        .font(.system(size: 11, weight: .regular))
-                        .foregroundStyle(.white.opacity(0.6))
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.62))
+                    if !model.album.isEmpty, model.album != model.title {
+                        Text(model.album)
+                            .font(.system(size: 11, weight: .regular))
+                            .foregroundStyle(.white.opacity(0.4))
+                            .padding(.top, 1)
+                    }
                 }
                 .lineLimit(1)
-                .padding(.horizontal, 22)
+                .padding(.horizontal, 26)
                 .contentTransition(.opacity)
                 .animation(.easeInOut(duration: 0.25), value: model.title)
 
@@ -198,11 +337,11 @@ struct LockScreenPlayerView: View {
                 }
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.top, 11)
-        .padding(.bottom, controlsVisible ? 6 : 11)
+        .padding(.horizontal, 18)
+        .padding(.top, 13)
+        .padding(.bottom, controlsVisible ? 7 : 13)
         .frame(width: Self.barWidth, height: controlsVisible ? Self.barHeight : Self.compactBarHeight)
-        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
         .shadow(color: .black.opacity(0.2), radius: 16, y: 8)
     }
 }
@@ -295,7 +434,7 @@ private struct ProgressRow: View {
             let fraction = model.duration > 0 ? min(elapsed / model.duration, 1) : 0
             HStack(spacing: 7) {
                 Text(Self.format(elapsed))
-                    .frame(width: 28, alignment: .leading)
+                    .frame(width: 32, alignment: .leading)
                 GeometryReader { geo in
                     ZStack(alignment: .leading) {
                         Capsule().fill(.white.opacity(0.22))
@@ -305,9 +444,9 @@ private struct ProgressRow: View {
                 }
                 .frame(height: 3)
                 Text(model.duration > 0 ? "-" + Self.format(model.duration - elapsed) : "")
-                    .frame(width: 32, alignment: .trailing)
+                    .frame(width: 36, alignment: .trailing)
             }
-            .font(.system(size: 9, weight: .semibold, design: .rounded))
+            .font(.system(size: 10, weight: .semibold, design: .rounded))
             .monospacedDigit()
             .foregroundStyle(.white.opacity(0.55))
         }

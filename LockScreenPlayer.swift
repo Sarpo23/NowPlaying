@@ -173,6 +173,7 @@ final class LockScreenPlayer {
         let titleChanged = info.title != model.title || info.artist != model.artist
         model.title     = info.title
         model.artist    = info.artist
+        model.album     = info.album
         model.isPlaying = info.isPlaying
         model.source    = info.source
         loadArtworkIfChanged()
@@ -191,7 +192,7 @@ final class LockScreenPlayer {
               stamp != artworkStamp,
               let image = NSImage(contentsOf: url) else { return }
         artworkStamp = stamp
-        withAnimation(.easeInOut(duration: 0.35)) { model.artwork = image }
+        withAnimation(.easeInOut(duration: 0.35)) { model.setArtwork(image) }
     }
 
     private func refreshProgress() {
@@ -483,7 +484,7 @@ private final class LockScreenWallpaper {
         guard let space = CGColorSpace(name: CGColorSpace.sRGB) else { return false }
         let options = [CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String): 0.92]
         do {
-            try CIContext().writeJPEGRepresentation(of: image, to: dest, colorSpace: space, options: options)
+            try CoverBackdrop.context.writeJPEGRepresentation(of: image, to: dest, colorSpace: space, options: options)
             return true
         } catch {
             lockLog.error("wallpaper render failed: \(error.localizedDescription, privacy: .public)")
