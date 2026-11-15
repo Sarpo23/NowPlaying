@@ -2,7 +2,7 @@ import Cocoa
 import ServiceManagement
 import SwiftUI
 
-class AppDelegate: NSObject, NSApplicationDelegate {
+class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private let poller = MusicPoller()
     private lazy var lockScreenPlayer = LockScreenPlayer(poller: poller)
     private lazy var screenSaverBridge = ScreenSaverBridge(poller: poller)
@@ -16,22 +16,54 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         screenSaverBridge.start()
     }
 
+    /// nowplaying://player (a click on the widget's song) brings up the player; anything
+    /// else (a click on its clocks) opens Settings.
     func application(_ application: NSApplication, open urls: [URL]) {
-        openSettings()
+        if urls.contains(where: { $0.host == "player" }) {
+            poller.openPlayer()
+        } else {
+            openSettings()
+        }
     }
 
     func openSettings() {
         if settingsWindow == nil {
-            let controller = NSHostingController(rootView: SettingsView())
+            // Each tab is as tall as its rows, and the view reports that height so the window
+            // can follow it. (Letting the hosting controller resize the window by itself,
+            // through `sizingOptions`, sent AppKit into a constraint loop that crashed the app.)
+            let controller = NSHostingController(rootView: SettingsView { [weak self] height in
+                self?.setSettingsHeight(height)
+            })
+            controller.sizingOptions = []
             let window = NSWindow(contentViewController: controller)
+            window.setContentSize(NSSize(width: SettingsView.width, height: 600))
             window.title = "NowPlaying"
             window.styleMask = [.titled, .closable]
             window.isReleasedWhenClosed = false
-            window.setContentSize(NSSize(width: 340, height: 650))
+            window.delegate = self
             settingsWindow = window
+            window.center()
         }
-        settingsWindow?.center()
         settingsWindow?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+    }
+
+    /// Resizes the Settings window to the open tab, keeping its title bar where it is.
+    private func setSettingsHeight(_ height: CGFloat) {
+        guard let window = settingsWindow, height > 100 else { return }
+        let content = NSSize(width: SettingsView.width, height: height.rounded(.up))
+        guard window.contentRect(forFrameRect: window.frame).size != content else { return }
+        var frame = window.frameRect(forContentRect: NSRect(origin: .zero, size: content))
+        frame.origin = NSPoint(x: window.frame.minX, y: window.frame.maxY - frame.height)
+        window.setFrame(frame, display: true, animate: window.isVisible)
+    }
+
+    /// Lets go of the Settings view with its window: it's rebuilt from the saved settings on
+    /// the next open, and its live preview stops ticking in the meantime.
+    func windowWillClose(_ notification: Notification) {
+        guard (notification.object as? NSWindow) === settingsWindow else { return }
+        settingsWindow?.delegate = nil
+        settingsWindow?.contentViewController = nil
+        settingsWindow = nil
     }
 }

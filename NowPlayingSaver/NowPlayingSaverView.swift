@@ -63,7 +63,7 @@ final class NowPlayingSaverView: ScreenSaverView {
     /// The card swells by a hair and settles again, very slowly, so the screen never looks
     /// frozen. One Core Animation transform on the card's layer — nothing is redrawn for it.
     private func startBreathing() {
-        guard let host = cardHost, let layer = host.layer, bounds.width > 0 else { return }
+        guard motionEnabled, let host = cardHost, let layer = host.layer, bounds.width > 0 else { return }
         breathingSize = bounds.size
         // Grow around the card's centre, not the screen's.
         let fromBottom = LockScreenPlayerView.centerFromBottom
@@ -120,6 +120,7 @@ final class NowPlayingSaverView: ScreenSaverView {
 
     private var stateStamp: Date?
     private var breathingSize: CGSize = .zero
+    private var motionEnabled = true
     private var coverName: String?
 
     private func reload() {
@@ -136,6 +137,13 @@ final class NowPlayingSaverView: ScreenSaverView {
         // that the cover wall takes over.
         if !hasTrack { wall.reloadCovers(from: Self.folder.appendingPathComponent("history", isDirectory: true)) }
         wall.setRunning(!hasTrack)
+        // Off in Settings: the backdrop holds still and the card doesn't breathe.
+        let motion = json["motion"] as? Bool ?? true
+        backdrop.setMotionEnabled(motion)
+        if motion != motionEnabled {
+            motionEnabled = motion
+            if motion { startBreathing() } else { cardHost?.layer?.removeAnimation(forKey: "breath") }
+        }
         backdrop.setRunning(hasTrack)
         backdrop.setPlaying(json["isPlaying"] as? Bool ?? false)
         withAnimation(.easeInOut(duration: 0.5)) {
@@ -229,6 +237,7 @@ final class SaverBackdropView: NSView {
     private var shadingSize: CGSize = .zero
     private var isRunning = false
     private var isPlaying = true
+    private var motionEnabled = true
     private var arrangedSize: CGSize = .zero
 
     override init(frame: NSRect) {
@@ -274,6 +283,8 @@ final class SaverBackdropView: NSView {
                 melt.type = .fade
                 melt.duration = 1.6
                 melt.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                // Like every other animation here: never at the display's full rate.
+                melt.preferredFrameRateRange = CAFrameRateRange(minimum: 15, maximum: 30, preferred: 30)
                 field.add(melt, forKey: "melt")
             }
             field.contents = colours
@@ -289,6 +300,13 @@ final class SaverBackdropView: NSView {
             context.duration = 0.8
             animator().alphaValue = running ? 1 : 0
         }
+    }
+
+    /// Settings can switch the drift off altogether.
+    func setMotionEnabled(_ enabled: Bool) {
+        guard enabled != motionEnabled else { return }
+        motionEnabled = enabled
+        updateTicking()
     }
 
     /// Paused, the backdrop goes quiet: the colours dim and hold still until the music is back.
@@ -347,7 +365,7 @@ final class SaverBackdropView: NSView {
 
     /// Runs the motion only while it can be seen and the music plays.
     private func updateTicking() {
-        let rate = isRunning && isPlaying ? Self.movesPerSecond : 0
+        let rate = isRunning && isPlaying && motionEnabled ? Self.movesPerSecond : 0
         guard rate != tickRate || (rate > 0) != (ticker != nil) else { return }
         tickRate = rate
         ticker?.invalidate()
@@ -397,9 +415,12 @@ final class CoverWallView: NSView {
     private static let maxCovers = 96
 
     private let container = CALayer()
-    private let shade = CAGradientLayer()
-    /// Extra darkness behind the player card, so it reads clearly against busy covers.
-    private let spot = CAGradientLayer()
+    /// An even dimming of the whole wall…
+    private let shade = CALayer()
+    /// …under the same vignette and grain the song backdrop has (see `CoverBackdrop.shading`),
+    /// so both of the saver's faces are lit alike.
+    private let shading = CALayer()
+    private var shadingSize: CGSize = .zero
     private var covers: [CGImage] = []
     private var folderStamp: Date?
     private var isRunning = false
@@ -411,21 +432,11 @@ final class CoverWallView: NSView {
         layer?.backgroundColor = NSColor.black.cgColor
         layer?.masksToBounds = true
         layer?.addSublayer(container)
-        // Darker at the top for the clock, lighter through the middle, dark again at the foot.
-        shade.colors = [NSColor(white: 0, alpha: 0.75).cgColor, NSColor(white: 0, alpha: 0.45).cgColor,
-                        NSColor(white: 0, alpha: 0.5).cgColor, NSColor(white: 0, alpha: 0.75).cgColor]
-        shade.locations = [0, 0.35, 0.7, 1]
-        shade.startPoint = CGPoint(x: 0.5, y: 1)
-        shade.endPoint = CGPoint(x: 0.5, y: 0)
-        spot.type = .radial
-        spot.colors = [NSColor(white: 0, alpha: 0.55).cgColor, NSColor(white: 0, alpha: 0).cgColor]
-        // Centred where the lock screen draws the card; the end point sets the ellipse's radii.
-        let cardY = LockScreenPlayerView.centerFromBottom
-        spot.startPoint = CGPoint(x: 0.5, y: cardY)
-        spot.endPoint = CGPoint(x: 0.5 + 0.32, y: cardY + 0.5)
+        shade.backgroundColor = NSColor(white: 0, alpha: 0.42).cgColor
+        shading.contentsGravity = .resize
         // The real screen-saver host never calls layout() on this view, which left these
         // overlays sized to zero (an undimmed wall); autoresizing keeps them full-screen.
-        for overlay in [shade, spot] {
+        for overlay in [shade, shading] {
             overlay.frame = bounds
             overlay.autoresizingMask = [.layerWidthSizable, .layerHeightSizable]
             layer?.addSublayer(overlay)
@@ -468,7 +479,7 @@ final class CoverWallView: NSView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         shade.frame = bounds
-        spot.frame = bounds
+        shading.frame = bounds
         CATransaction.commit()
         if isRunning, bounds.size != builtSize { rebuild() }
     }
@@ -483,9 +494,17 @@ final class CoverWallView: NSView {
         CATransaction.setDisableActions(true)
         container.sublayers?.forEach { $0.removeFromSuperlayer() }
         shade.frame = bounds
-        spot.frame = bounds
+        shading.frame = bounds
         defer { CATransaction.commit() }
         guard !covers.isEmpty, bounds.width > 0 else { return }
+
+        let scale = window?.backingScaleFactor ?? 2
+        let pixels = CGSize(width: bounds.width * scale, height: bounds.height * scale)
+        if pixels != shadingSize {
+            shadingSize = pixels
+            shading.contents = CoverBackdrop.context.createCGImage(
+                CoverBackdrop.shading(size: pixels), from: CGRect(origin: .zero, size: pixels))
+        }
 
         // The tilted wall is drawn larger than the screen so its corners never show.
         let span = hypot(bounds.width, bounds.height) * 1.05
@@ -500,7 +519,6 @@ final class CoverWallView: NSView {
         let step = tile + gap
         let perLoop = Int(ceil(span / step)) + 1        // tiles in one seamless loop segment
         let loopWidth = CGFloat(perLoop) * step
-        let scale = window?.backingScaleFactor ?? 2
 
         for row in 0..<rowCount {
             let rowLayer = CALayer()

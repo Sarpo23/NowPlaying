@@ -316,7 +316,7 @@ struct LockScreenPlayerView: View {
             if controlsVisible {
                 HStack(spacing: 0) {
                     if model.source == .music {
-                        ControlButton(symbol: model.isFavorite == true ? "heart.fill" : "heart", size: 13) {
+                        ControlButton(symbol: model.isFavorite == true ? "star.fill" : "star", size: 13) {
                             send(.favorite)
                         }
                     } else {

@@ -71,7 +71,12 @@ class MusicPoller: NSObject {
 
     /// After this long paused (or stopped), the lock screen and screen saver stop showing the
     /// paused song and leave just the background — a song paused long ago isn't "now playing".
-    nonisolated static let idleAfter: TimeInterval = 30 * 60
+    /// Chosen in Settings; half an hour unless set otherwise.
+    nonisolated static var idleAfter: TimeInterval {
+        let minutes = UserDefaults(suiteName: groupID)?.integer(forKey: idleMinutesKey) ?? 0
+        return TimeInterval(minutes > 0 ? minutes : 30) * 60
+    }
+    nonisolated static let idleMinutesKey = "idleMinutes"
     /// When playback last stopped; nil while playing.
     private(set) var pausedSince: Date?
 
@@ -164,6 +169,24 @@ class MusicPoller: NSObject {
                 self.executeAppleScript(src, optimisticToggle: isPlayPause)
             }
             notifyTokens.append(token)
+        }
+    }
+
+    /// Brings up the app the music is playing in — where a click on the widget's song leads —
+    /// showing the song itself when Music can find it in the library.
+    func openPlayer() {
+        let source = lastSource
+        guard let bundleID = Self.bundleIDs[source],
+              let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) else { return }
+        NSWorkspace.shared.openApplication(at: app, configuration: .init()) { _, _ in
+            guard source == .music else { return }
+            _ = MusicPoller.runAppleScript("""
+            tell application "Music"
+                try
+                    reveal current track
+                end try
+            end tell
+            """)
         }
     }
 

@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 import WidgetKit
 import AppKit
@@ -53,18 +54,36 @@ private let cityOptions: [CityOption] = [
 ]
 
 struct SettingsView: View {
-    private static let groupID = "88C626N4HN.samuel.NowPlaying"
+    private static let groupID = WidgetFaceModel.groupID
     private static let store = UserDefaults(suiteName: groupID)!
 
-    /// File in the shared App Group container where the chosen background picture lives.
-    private static var backgroundURL: URL? {
+    private static func containerFile(_ name: String) -> URL? {
         FileManager.default
             .containerURL(forSecurityApplicationGroupIdentifier: groupID)?
-            .appendingPathComponent("background.jpg")
+            .appendingPathComponent(name)
     }
+    /// File in the shared App Group container where the chosen background picture lives.
+    private static var backgroundURL: URL? { containerFile("background.jpg") }
+    /// The current song's cover, as the widget reads it.
+    private static var artworkURL: URL? { containerFile("artwork.jpg") }
+
+    static let width: CGFloat = 384
+    /// Told how tall the open tab is, so the window can be sized to it.
+    var onHeightChange: (CGFloat) -> Void = { _ in }
+
+    private enum Tab: String, CaseIterable {
+        case widget = "Widget"
+        case lockScreen = "Lock Screen"
+        case screenSaver = "Screen Saver"
+    }
+
+    @State private var tab = Tab.widget
 
     @State private var fontSize: Double
     @State private var fontWeight: String
+    @State private var growsWhenIdle: Bool
+    @State private var uses12Hour: Bool
+    @State private var idleMinutes: Int
     @State private var city1Label: String
     @State private var city1Zone: String
     @State private var city2Label: String
@@ -75,14 +94,28 @@ struct SettingsView: View {
     @State private var backgroundPosY: Double
     @State private var lockScreenPlayer: Bool
     @State private var lockScreenWallpaper: Bool
+    @State private var saverMotion: Bool
     @State private var wallPlaylist: String
     @State private var wallSource: String
 
-    init() {
+    // What the preview shows besides the settings: the time and the song, as the widget has them.
+    @State private var now = Date()
+    @State private var trackTitle = ""
+    @State private var trackArtist = ""
+    @State private var trackIsPlaying = false
+    @State private var artwork: NSImage?
+    @State private var artworkStamp: Date?
+    private let previewClock = Timer.publish(every: 2, tolerance: 0.5, on: .main, in: .common).autoconnect()
+
+    init(onHeightChange: @escaping (CGFloat) -> Void = { _ in }) {
+        self.onHeightChange = onHeightChange
         let d = SettingsView.store
         let size = d.double(forKey: "clockFontSize")
         _fontSize   = State(wrappedValue: size == 0 ? 46 : size)
         _fontWeight = State(wrappedValue: d.string(forKey: "clockFontWeight") ?? "light")
+        _growsWhenIdle = State(wrappedValue: (d.object(forKey: WidgetFaceModel.growsWhenIdleKey) as? Bool) ?? true)
+        _uses12Hour = State(wrappedValue: d.bool(forKey: WidgetFaceModel.uses12HourKey))
+        _idleMinutes = State(wrappedValue: Int(MusicPoller.idleAfter / 60))
         _city1Label = State(wrappedValue: d.string(forKey: "city1Label") ?? "BER")
         _city1Zone  = State(wrappedValue: d.string(forKey: "city1Zone")  ?? "Europe/Berlin")
         _city2Label = State(wrappedValue: d.string(forKey: "city2Label") ?? "MDE")
@@ -93,50 +126,69 @@ struct SettingsView: View {
         _backgroundPosY = State(wrappedValue: (d.object(forKey: "backgroundPosY") as? Double) ?? 0.5)
         _lockScreenPlayer = State(wrappedValue: (d.object(forKey: LockScreenPlayer.enabledKey) as? Bool) ?? true)
         _lockScreenWallpaper = State(wrappedValue: (d.object(forKey: LockScreenPlayer.wallpaperEnabledKey) as? Bool) ?? true)
+        _saverMotion = State(wrappedValue: ScreenSaverBridge.motionEnabled)
         _wallPlaylist = State(wrappedValue: ScreenSaverBridge.wallPlaylist)
         _wallSource = State(wrappedValue: ScreenSaverBridge.wallSource.rawValue)
     }
 
     var body: some View {
         VStack(spacing: 0) {
-            // Live preview
-            TimelineView(.periodic(from: .now, by: 30)) { ctx in
-                HStack(spacing: 0) {
-                    Spacer()
-                    clockBlock(time: formatted(ctx.date, zone: city1Zone), label: city1Label,
-                               day: isDaytime(ctx.date, zone: city1Zone))
-                    Spacer()
-                    secondsLine(height: 38)
-                    Spacer()
-                    clockBlock(time: formatted(ctx.date, zone: city2Zone), label: city2Label,
-                               day: isDaytime(ctx.date, zone: city2Zone))
-                    Spacer()
-                }
-                .padding(.vertical, 20)
-                .frame(maxWidth: .infinity)
-                .background {
-                    if let bg = backgroundImage {
-                        PositionedImage(image: bg, posX: backgroundPosX, posY: backgroundPosY)
-                            .blur(radius: backgroundBlur)
-                            .brightness(-0.38)
-                            .saturation(1.5)
-                    } else {
-                        Rectangle().fill(.ultraThinMaterial)
-                    }
-                }
-                .clipped()
+            Picker("", selection: $tab) {
+                ForEach(Tab.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .padding(.horizontal, 20)
+            .padding(.top, 14)
+            .padding(.bottom, 6)
+
+            switch tab {
+            case .widget:      widgetTab
+            case .lockScreen:  lockScreenTab
+            case .screenSaver: screenSaverTab
             }
 
             Divider()
+            HStack {
+                Button("Quit NowPlaying") { NSApplication.shared.terminate(nil) }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                Spacer()
+            }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 10)
+        }
+        .frame(width: Self.width)
+        // As tall as the open tab needs; the window follows (see AppDelegate.openSettings).
+        .fixedSize(horizontal: false, vertical: true)
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+            // After this layout pass, not during it.
+            DispatchQueue.main.async { onHeightChange(height) }
+        }
+        .frame(maxHeight: .infinity, alignment: .top)
+        .onAppear(perform: refreshPreview)
+        .onReceive(previewClock) { _ in refreshPreview() }
+    }
 
-            Form {
-                Section("Font") {
+    // MARK: Tabs
+
+    private var widgetTab: some View {
+        VStack(spacing: 0) {
+            preview
+                .padding(.top, 10)
+                .padding(.bottom, 2)
+
+            settingsForm {
+                Section("Clocks") {
                     HStack {
+                        Text("Size")
                         Slider(value: $fontSize, in: 28...60, step: 1)
+                            .labelsHidden()
                             .onChange(of: fontSize) { _, _ in save() }
                         Text("\(Int(fontSize)) pt")
                             .foregroundStyle(.secondary)
-                            .frame(width: 46, alignment: .trailing)
+                            .frame(width: 42, alignment: .trailing)
                             .monospacedDigit()
                     }
 
@@ -147,6 +199,12 @@ struct SettingsView: View {
                     }
                     .pickerStyle(.segmented)
                     .onChange(of: fontWeight) { _, _ in save() }
+
+                    Toggle("Larger when nothing is playing", isOn: $growsWhenIdle)
+                        .onChange(of: growsWhenIdle) { _, _ in save() }
+
+                    Toggle("12-hour time", isOn: $uses12Hour)
+                        .onChange(of: uses12Hour) { _, _ in save() }
                 }
 
                 Section("Cities") {
@@ -176,10 +234,11 @@ struct SettingsView: View {
                     HStack {
                         Text("Blur")
                         Slider(value: $backgroundBlur, in: 0...60, step: 1)
+                            .labelsHidden()
                             .onChange(of: backgroundBlur) { _, _ in save() }
                         Text("\(Int(backgroundBlur))")
                             .foregroundStyle(.secondary)
-                            .frame(width: 30, alignment: .trailing)
+                            .frame(width: 42, alignment: .trailing)
                             .monospacedDigit()
                     }
 
@@ -187,22 +246,58 @@ struct SettingsView: View {
                         HStack {
                             Text("Up · Down")
                             Slider(value: $backgroundPosY, in: 0...1)
+                                .labelsHidden()
                                 .onChange(of: backgroundPosY) { _, _ in save() }
                         }
                         HStack {
                             Text("Left · Right")
                             Slider(value: $backgroundPosX, in: 0...1)
+                                .labelsHidden()
                                 .onChange(of: backgroundPosX) { _, _ in save() }
                         }
                     }
                 }
+            }
+        }
+    }
 
-                Section("Lock Screen") {
-                    Toggle("Show player on the Lock Screen", isOn: $lockScreenPlayer)
-                        .onChange(of: lockScreenPlayer) { _, _ in save() }
-                    Toggle("Album cover as Lock Screen background", isOn: $lockScreenWallpaper)
-                        .onChange(of: lockScreenWallpaper) { _, _ in save() }
-                        .disabled(!lockScreenPlayer)
+    private var lockScreenTab: some View {
+        settingsForm {
+            Section {
+                Toggle("Show player on the Lock Screen", isOn: $lockScreenPlayer)
+                    .onChange(of: lockScreenPlayer) { _, _ in save() }
+                Toggle("Album cover as Lock Screen background", isOn: $lockScreenWallpaper)
+                    .onChange(of: lockScreenWallpaper) { _, _ in save() }
+                    .disabled(!lockScreenPlayer)
+            } footer: {
+                Text("While a song is up, the Lock Screen shows its cover, its progress and the playback buttons. Your own desktop picture comes back when you unlock.")
+            }
+        }
+    }
+
+    private var screenSaverTab: some View {
+        VStack(spacing: 0) {
+            settingsForm {
+                Section {
+                    Toggle("Gentle motion", isOn: $saverMotion)
+                        .onChange(of: saverMotion) { _, _ in saveSaverMotion() }
+                } header: {
+                    Text("While a Song Is Up")
+                } footer: {
+                    Text("The colours behind the cover drift slowly and the cover breathes. Turn it off for a still picture.")
+                }
+
+                Section {
+                    Picker("Show the cover wall after", selection: $idleMinutes) {
+                        ForEach([5, 15, 30, 60], id: \.self) { minutes in
+                            Text(minutes == 60 ? "1 hour" : "\(minutes) minutes").tag(minutes)
+                        }
+                    }
+                    .onChange(of: idleMinutes) { _, _ in saveIdleMinutes() }
+                } header: {
+                    Text("While Paused")
+                } footer: {
+                    Text("A song paused for this long is no longer shown, here or on the Lock Screen.")
                 }
 
                 Section {
@@ -216,14 +311,13 @@ struct SettingsView: View {
                             .onSubmit { saveWallPlaylist() }
                     }
                 } header: {
-                    Text("Screen Saver Cover Wall")
+                    Text("Cover Wall")
                 } footer: {
                     Text(wallSource == ScreenSaverBridge.WallSource.played.rawValue
                          ? "Covers of the albums you play in Apple Music or Spotify fill the screen saver when nothing is playing. It fills up as you listen."
                          : "Apple Music playlist whose covers fill the screen saver when nothing is playing. Press Return to apply.")
                 }
             }
-            .formStyle(.grouped)
 
             Button {
                 startScreenSaver()
@@ -233,85 +327,109 @@ struct SettingsView: View {
             }
             .buttonStyle(.borderedProminent)
             .controlSize(.large)
-            .padding(.horizontal, 16)
-            .padding(.bottom, 10)
-
-            Button(role: .destructive) {
-                NSApplication.shared.terminate(nil)
-            } label: {
-                Text("Quit NowPlaying")
-                    .frame(maxWidth: .infinity)
-            }
-            .padding(.horizontal, 16)
+            .padding(.horizontal, 20)
             .padding(.bottom, 16)
         }
-        .frame(width: 340)
     }
 
-    /// Mirror of the widget's static divider, so the preview matches what's on screen.
-    private func secondsLine(height: CGFloat) -> some View {
-        Capsule()
-            .fill(Color.primary.opacity(0.25))
-            .frame(width: 1.5, height: height)
+    /// A grouped form exactly as tall as its rows, so the window can size itself to the tab
+    /// instead of scrolling.
+    private func settingsForm<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        Form(content: content)
+            .formStyle(.grouped)
+            .scrollDisabled(true)
+            .fixedSize(horizontal: false, vertical: true)
     }
 
-    private func clockBlock(time: String, label: String, day: Bool) -> some View {
-        VStack(spacing: 2) {
-            Text(time)
-                .font(.system(size: fontSize * 0.52, weight: weight()))
-                .monospacedDigit()
-            Text(label.uppercased())
-                .font(.system(size: 8, weight: .semibold))
-                .foregroundStyle(.secondary)
-                .tracking(2)
-        }
-        .opacity(day ? 1.0 : 0.55)
+    // MARK: Preview
+
+    /// The widget itself (WidgetFace.swift, the very view the widget extension draws), at its
+    /// real size, with the settings above applied as they change. Its buttons are just icons
+    /// here.
+    private var preview: some View {
+        let model = WidgetFaceModel(
+            date: now, title: trackTitle, artist: trackArtist, isPlaying: trackIsPlaying,
+            artwork: backgroundImage == nil ? artwork : nil, customBackground: backgroundImage,
+            backgroundBlur: backgroundBlur, backgroundPosX: backgroundPosX, backgroundPosY: backgroundPosY,
+            fontSize: fontSize, fontWeight: fontWeight,
+            city1Label: city1Label, city1Zone: city1Zone, city2Label: city2Label, city2Zone: city2Zone,
+            growsWhenIdle: growsWhenIdle, uses12Hour: uses12Hour)
+        let size = WidgetFace<WidgetControlIcon>.size
+        let shape = RoundedRectangle(cornerRadius: WidgetFace<WidgetControlIcon>.cornerRadius, style: .continuous)
+        return WidgetFace(model: model) { _, icon in icon }
+            .padding(WidgetFace<WidgetControlIcon>.contentMargin)
+            .frame(width: size.width, height: size.height)
+            .background { WidgetFaceBackdrop(model: model) }
+            .clipShape(shape)
+            .overlay { shape.strokeBorder(.white.opacity(0.12), lineWidth: 0.5) }
+            .shadow(color: .black.opacity(0.25), radius: 10, y: 4)
+            .environment(\.colorScheme, .dark)
+            // Only a picture. Without this the blurred cover, which overflows the preview and
+            // is clipped only for drawing, swallowed the clicks meant for the tabs above it
+            // and the rows below.
+            .allowsHitTesting(false)
     }
 
-    private func isDaytime(_ date: Date, zone: String) -> Bool {
-        var cal = Calendar.current
-        cal.timeZone = TimeZone(identifier: zone) ?? .current
-        let hour = cal.component(.hour, from: date)
-        return hour >= 7 && hour < 19
+    /// Reads the time and the song the way the widget does.
+    private func refreshPreview() {
+        now = Date()
+        let d = SettingsView.store
+        let title = d.string(forKey: "trackTitle") ?? ""
+        if title != trackTitle { trackTitle = title }
+        let artist = d.string(forKey: "trackArtist") ?? ""
+        if artist != trackArtist { trackArtist = artist }
+        let playing = d.bool(forKey: "isPlaying")
+        if playing != trackIsPlaying { trackIsPlaying = playing }
+        guard let url = SettingsView.artworkURL,
+              let stamp = try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
+              stamp != artworkStamp else { return }
+        artworkStamp = stamp
+        artwork = NSImage(contentsOf: url)
     }
 
+    // MARK: Rows
+
+    /// The short label shown under the clock, and the city whose time it tells.
     private func cityRow(label: Binding<String>, zone: Binding<String>) -> some View {
-        HStack(spacing: 8) {
-            TextField("", text: label)
+        HStack(alignment: .center, spacing: 10) {
+            TextField("Label", text: label)
+                .labelsHidden()
                 .textFieldStyle(.roundedBorder)
-                .frame(width: 54)
+                .multilineTextAlignment(.leading)
+                .frame(width: 60)
                 .onChange(of: label.wrappedValue) { _, _ in save() }
-            Picker("", selection: zone) {
+            Spacer()
+            Picker("City", selection: zone) {
                 ForEach(cityOptions) { city in
                     Text(city.name).tag(city.zone)
                 }
             }
+            .labelsHidden()
+            .fixedSize()
             .onChange(of: zone.wrappedValue) { _, _ in save() }
         }
     }
 
-    private func formatted(_ date: Date, zone: String) -> String {
-        let f = DateFormatter()
-        f.dateFormat = "HH:mm"
-        f.timeZone = TimeZone(identifier: zone) ?? .current
-        return f.string(from: date)
+    // MARK: Saving
+
+    private func saveIdleMinutes() {
+        SettingsView.store.set(idleMinutes, forKey: MusicPoller.idleMinutesKey)
+        NotificationCenter.default.post(name: ScreenSaverBridge.saverSettingsDidChange, object: nil)
     }
 
-    private func weight() -> Font.Weight {
-        switch fontWeight {
-        case "thin":    return .thin
-        case "regular": return .regular
-        default:        return .light
-        }
+    private func saveSaverMotion() {
+        SettingsView.store.set(saverMotion, forKey: ScreenSaverBridge.motionKey)
+        NotificationCenter.default.post(name: ScreenSaverBridge.saverSettingsDidChange, object: nil)
     }
 
-    /// Stores the cover-wall playlist and resyncs the wall. Only on Return, so a half-typed
-    /// name never triggers a sync.
+    /// Stores where the cover wall's covers come from and resyncs the wall.
     private func saveWallSource() {
         SettingsView.store.set(wallSource, forKey: ScreenSaverBridge.wallSourceKey)
         NotificationCenter.default.post(name: ScreenSaverBridge.wallPlaylistDidChange, object: nil)
     }
 
+    /// Stores the cover-wall playlist and resyncs the wall. Only on Return, so a half-typed
+    /// name never triggers a sync.
     private func saveWallPlaylist() {
         let name = wallPlaylist.trimmingCharacters(in: .whitespacesAndNewlines)
         SettingsView.store.set(name, forKey: ScreenSaverBridge.wallPlaylistKey)
@@ -323,6 +441,8 @@ struct SettingsView: View {
         let d = SettingsView.store
         d.set(fontSize,       forKey: "clockFontSize")
         d.set(fontWeight,     forKey: "clockFontWeight")
+        d.set(growsWhenIdle,  forKey: WidgetFaceModel.growsWhenIdleKey)
+        d.set(uses12Hour,     forKey: WidgetFaceModel.uses12HourKey)
         d.set(city1Label,     forKey: "city1Label")
         d.set(city1Zone,      forKey: "city1Zone")
         d.set(city2Label,     forKey: "city2Label")
@@ -384,39 +504,5 @@ struct SettingsView: View {
         }
         backgroundImage = nil
         save()
-    }
-}
-
-/// Fills the available space with `image` (like scaledToFill) but lets the visible crop be
-/// panned via `posX`/`posY` in 0...1 (0.5 = centered). Mirrors the widget's PositionedImage so
-/// the preview matches what's on screen. A margin is kept beyond the shown edges so the blur
-/// never reveals a transparent border.
-struct PositionedImage: View {
-    let image: NSImage
-    let posX: Double
-    let posY: Double
-    private let zoom: CGFloat = 1.15
-    private let edgeMargin: CGFloat = 60
-
-    var body: some View {
-        GeometryReader { geo in
-            let imgW = max(image.size.width, 1)
-            let imgH = max(image.size.height, 1)
-            let scale = max(geo.size.width / imgW, geo.size.height / imgH) * zoom
-            let scaledW = imgW * scale
-            let scaledH = imgH * scale
-            Image(nsImage: image)
-                .resizable()
-                .frame(width: scaledW, height: scaledH)
-                .offset(x: offset(span: scaledW - geo.size.width, pos: posX),
-                        y: offset(span: scaledH - geo.size.height, pos: posY))
-        }
-    }
-
-    private func offset(span: CGFloat, pos: Double) -> CGFloat {
-        guard span > 0 else { return 0 }
-        let usable = span - 2 * edgeMargin
-        if usable <= 0 { return -span / 2 }
-        return -(edgeMargin + usable * CGFloat(pos))
     }
 }

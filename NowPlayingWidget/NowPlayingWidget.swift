@@ -5,7 +5,7 @@ import ImageIO
 
 // MARK: - Constants
 
-private let groupID    = "88C626N4HN.samuel.NowPlaying"
+private let groupID = WidgetFaceModel.groupID
 
 // MARK: - Playback button intents
 
@@ -44,39 +44,27 @@ struct PreviousTrackIntent: AppIntent {
 // MARK: - Entry
 
 struct NowPlayingEntry: TimelineEntry {
-    let date: Date
-    let title: String
-    let artist: String
-    let album: String
-    let isPlaying: Bool
-    let artwork: NSImage?
-    let customBackground: NSImage?
-    let backgroundBlur: Double
-    let backgroundPosX: Double   // 0 = left, 0.5 = center, 1 = right
-    let backgroundPosY: Double   // 0 = top,  0.5 = center, 1 = bottom
-    let fontSize: Double
-    let fontWeight: String
-    let city1Label: String
-    let city1Zone: String
-    let city2Label: String
-    let city2Zone: String
+    /// What the widget shows (see WidgetFace.swift); `face.date` is this entry's minute.
+    var face: WidgetFaceModel
+    var date: Date { face.date }
 }
 
 // MARK: - Provider
 
 struct NowPlayingProvider: TimelineProvider {
     func placeholder(in context: Context) -> NowPlayingEntry {
-        NowPlayingEntry(date: .now, title: "Song Title", artist: "Artist Name", album: "Album",
-                        isPlaying: true, artwork: nil,
-                        customBackground: nil, backgroundBlur: 30,
-                        backgroundPosX: 0.5, backgroundPosY: 0.5,
-                        fontSize: 46, fontWeight: "light",
-                        city1Label: "BER", city1Zone: "Europe/Berlin",
-                        city2Label: "MDE", city2Zone: "America/Bogota")
+        NowPlayingEntry(face: WidgetFaceModel(
+            date: .now, title: "Song Title", artist: "Artist Name", isPlaying: true,
+            artwork: nil, customBackground: nil, backgroundBlur: 30,
+            backgroundPosX: 0.5, backgroundPosY: 0.5,
+            fontSize: 46, fontWeight: "light",
+            city1Label: "BER", city1Zone: "Europe/Berlin",
+            city2Label: "MDE", city2Zone: "America/Bogota",
+            growsWhenIdle: true, uses12Hour: false))
     }
 
     func getSnapshot(in context: Context, completion: @escaping (NowPlayingEntry) -> Void) {
-        completion(loadShared().entry(for: .now))
+        completion(NowPlayingEntry(face: loadShared(at: .now)))
     }
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<NowPlayingEntry>) -> Void) {
@@ -85,7 +73,7 @@ struct NowPlayingProvider: TimelineProvider {
         // Read defaults and decode the artwork/background images ONCE, then stamp each minute's
         // date onto that shared data. Decoding the (often >1 MB) cover per entry is what made the
         // widget crawl to update; the images don't change across the hours anyway.
-        let shared = loadShared()
+        let shared = loadShared(at: minuteStart)
         // One per-minute entry for the next half hour. WidgetKit renders and stores every
         // entry (with its background image) on each rebuild, at roughly 10 ms apiece — with
         // 120 entries every song change or button tap took ~1.2 s to show, and back-to-back
@@ -95,31 +83,12 @@ struct NowPlayingProvider: TimelineProvider {
         // re-bases the clock to "now".
         let runwayMinutes = 30
         let entries = (0..<runwayMinutes).map { min in
-            shared.entry(for: Calendar.current.date(byAdding: .minute, value: min, to: minuteStart)!)
+            var face = shared
+            face.date = Calendar.current.date(byAdding: .minute, value: min, to: minuteStart)!
+            return NowPlayingEntry(face: face)
         }
         let reload = Calendar.current.date(byAdding: .minute, value: runwayMinutes - 10, to: minuteStart)!
         completion(Timeline(entries: entries, policy: .after(reload)))
-    }
-
-    /// Everything the widget needs for one refresh, loaded a single time. `entry(for:)` then
-    /// produces a per-minute entry by varying only the date.
-    private struct SharedState {
-        let title, artist, album: String
-        let isPlaying: Bool
-        let artwork, customBackground: NSImage?
-        let backgroundBlur, backgroundPosX, backgroundPosY, fontSize: Double
-        let fontWeight, city1Label, city1Zone, city2Label, city2Zone: String
-
-        func entry(for date: Date) -> NowPlayingEntry {
-            NowPlayingEntry(
-                date: date, title: title, artist: artist, album: album,
-                isPlaying: isPlaying, artwork: artwork,
-                customBackground: customBackground, backgroundBlur: backgroundBlur,
-                backgroundPosX: backgroundPosX, backgroundPosY: backgroundPosY,
-                fontSize: fontSize, fontWeight: fontWeight,
-                city1Label: city1Label, city1Zone: city1Zone,
-                city2Label: city2Label, city2Zone: city2Zone)
-        }
     }
 
     /// Decodes the image at `url` at no more than `maxEdge` pixels per side. ImageIO decodes
@@ -138,7 +107,9 @@ struct NowPlayingProvider: TimelineProvider {
         return NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
     }
 
-    private func loadShared() -> SharedState {
+    /// Everything the widget needs for one refresh, loaded a single time; the timeline then
+    /// varies only the date.
+    private func loadShared(at date: Date) -> WidgetFaceModel {
         let d = UserDefaults(suiteName: groupID)
         let container = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: groupID)
         // Trust the saved track only while the main app is alive to keep it honest. The app
@@ -147,7 +118,6 @@ struct NowPlayingProvider: TimelineProvider {
         // showing it would mean "now playing" a song that isn't. Clock only, no stale media.
         let heartbeat = d?.double(forKey: "appHeartbeat") ?? 0
         let appAlive = Date().timeIntervalSince1970 - heartbeat < 300
-        let title = appAlive ? (d?.string(forKey: "trackTitle") ?? "") : ""
         let blur = (d?.object(forKey: "backgroundBlur") as? Double) ?? 30
         // Under a strong blur a smaller image looks identical, and it's far less work to blur
         // on every redraw. Only a lightly blurred background needs the full-size decode.
@@ -156,16 +126,16 @@ struct NowPlayingProvider: TimelineProvider {
         let customBackground: NSImage? = container
             .flatMap { decodeSmall($0.appendingPathComponent("background.jpg"), maxEdge: heavyBlur ? 400 : 1000) }
         // The cover is only ever shown as the background, so when the custom picture is in
-        // use there's no reason to decode it at all. Note it is deliberately NOT tied to
-        // `title`: the last song's cover should stay as the background even when nothing is
+        // use there's no reason to decode it at all. Note it is deliberately NOT tied to the
+        // title: the last song's cover should stay as the background even when nothing is
         // playing (including after a reboot) — only the title/buttons row goes away.
         let artwork: NSImage? = customBackground != nil ? nil : container
             .flatMap { decodeSmall($0.appendingPathComponent("artwork.jpg"), maxEdge: heavyBlur ? 400 : 800) }
         let size = d?.double(forKey: "clockFontSize") ?? 0
-        return SharedState(
-            title:   title,
-            artist:  appAlive ? (d?.string(forKey: "trackArtist") ?? "") : "",
-            album:   appAlive ? (d?.string(forKey: "trackAlbum")  ?? "") : "",
+        return WidgetFaceModel(
+            date: date,
+            title:  appAlive ? (d?.string(forKey: "trackTitle") ?? "") : "",
+            artist: appAlive ? (d?.string(forKey: "trackArtist") ?? "") : "",
             isPlaying: appAlive && (d?.bool(forKey: "isPlaying") ?? false),
             artwork: artwork, customBackground: customBackground,
             backgroundBlur: blur,
@@ -176,192 +146,31 @@ struct NowPlayingProvider: TimelineProvider {
             city1Label: d?.string(forKey: "city1Label") ?? "BER",
             city1Zone:  d?.string(forKey: "city1Zone")  ?? "Europe/Berlin",
             city2Label: d?.string(forKey: "city2Label") ?? "MDE",
-            city2Zone:  d?.string(forKey: "city2Zone")  ?? "America/Bogota")
+            city2Zone:  d?.string(forKey: "city2Zone")  ?? "America/Bogota",
+            growsWhenIdle: (d?.object(forKey: WidgetFaceModel.growsWhenIdleKey) as? Bool) ?? true,
+            uses12Hour: d?.bool(forKey: WidgetFaceModel.uses12HourKey) ?? false)
     }
 }
 
 // MARK: - View
 
+/// The face (WidgetFace.swift) with working buttons, over its backdrop. A click on the clocks
+/// opens the app's Settings; one on the song brings up the player it's playing in.
 struct NowPlayingWidgetView: View {
     let entry: NowPlayingEntry
 
-    private func time(zone: String) -> String {
-        let f = DateFormatter()
-        f.dateFormat = "HH:mm"
-        f.timeZone = TimeZone(identifier: zone)
-        return f.string(from: entry.date)
-    }
-
-    private var isPlaying: Bool { !entry.title.isEmpty }
-
-    private func clockWeight() -> Font.Weight {
-        switch entry.fontWeight {
-        case "thin":    return .thin
-        case "regular": return .regular
-        default:        return .light
-        }
-    }
-
-    /// True when it's daytime (07:00–18:59) in the given zone for this entry.
-    private func isDaytime(zone: String) -> Bool {
-        var cal = Calendar.current
-        cal.timeZone = TimeZone(identifier: zone) ?? .current
-        let hour = cal.component(.hour, from: entry.date)
-        return hour >= 7 && hour < 19
-    }
-
     var body: some View {
-        VStack(spacing: 0) {
-            Spacer()
-            Link(destination: URL(string: "nowplaying://settings")!) {
-                HStack(spacing: 0) {
-                    Spacer()
-                    clockBlock(time: time(zone: entry.city1Zone), city: entry.city1Label,
-                               day: isDaytime(zone: entry.city1Zone))
-                    Spacer()
-                    secondsLine
-                    Spacer()
-                    clockBlock(time: time(zone: entry.city2Zone), city: entry.city2Label,
-                               day: isDaytime(zone: entry.city2Zone))
-                    Spacer()
-                }
-            }
-            Spacer()
-
-            if isPlaying {
-                HStack(alignment: .center) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(entry.title)
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundColor(.white)
-                            .lineLimit(1)
-                        if !entry.artist.isEmpty {
-                            Text(entry.artist)
-                                .font(.system(size: 10))
-                                .foregroundColor(.white.opacity(0.5))
-                                .lineLimit(1)
-                        }
-                    }
-                    Spacer()
-                    HStack(spacing: 20) {
-                        Button(intent: PreviousTrackIntent()) {
-                            Image(systemName: "backward.fill")
-                                .font(.system(size: 11))
-                                .foregroundColor(.white.opacity(0.8))
-                        }
-                        .buttonStyle(.plain)
-                        Button(intent: TogglePlayPauseIntent()) {
-                            Image(systemName: entry.isPlaying ? "pause.fill" : "play.fill")
-                                .font(.system(size: 15))
-                                .foregroundColor(.white)
-                        }
-                        .buttonStyle(.plain)
-                        Button(intent: NextTrackIntent()) {
-                            Image(systemName: "forward.fill")
-                                .font(.system(size: 11))
-                                .foregroundColor(.white.opacity(0.8))
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                .padding(.horizontal, 18)
-                .padding(.bottom, 14)
-            } else {
-                Spacer().frame(height: 14)
+        WidgetFace(model: entry.face, clocksLink: URL(string: "nowplaying://settings"),
+                   songLink: URL(string: "nowplaying://player")) { kind, icon in
+            switch kind {
+            case .previous:  Button(intent: PreviousTrackIntent()) { icon }.buttonStyle(.plain)
+            case .playPause: Button(intent: TogglePlayPauseIntent()) { icon }.buttonStyle(.plain)
+            case .next:      Button(intent: NextTrackIntent()) { icon }.buttonStyle(.plain)
             }
         }
-        .padding(.top, 16)
         .containerBackground(for: .widget) {
-            backgroundView
+            WidgetFaceBackdrop(model: entry.face)
         }
-    }
-
-    @ViewBuilder
-    private var backgroundView: some View {
-        // Custom picture (if chosen in Settings) wins, and can be panned to show the part you
-        // want; otherwise the album cover, centered as before.
-        if let bg = entry.customBackground {
-            PositionedImage(image: bg, posX: entry.backgroundPosX, posY: entry.backgroundPosY)
-                .blur(radius: entry.backgroundBlur)
-                .brightness(-0.38)
-                .saturation(1.5)
-        } else if let art = entry.artwork {
-            Image(nsImage: art)
-                .resizable()
-                .scaledToFill()
-                .scaleEffect(1.2)
-                .blur(radius: entry.backgroundBlur)
-                .brightness(-0.38)
-                .saturation(1.5)
-        } else {
-            LinearGradient(
-                colors: [Color(red: 0.08, green: 0.08, blue: 0.12),
-                         Color(red: 0.04, green: 0.04, blue: 0.08)],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-        }
-    }
-
-    /// The divider between the two clocks. Deliberately static: it used to be a live-filling
-    /// seconds indicator (ProgressView(timerInterval:)), but that made NotificationCenter and
-    /// WindowServer redraw the widget continuously and drained the battery.
-    private var secondsLine: some View {
-        Capsule()
-            .fill(Color.white.opacity(0.25))
-            .frame(width: 1.5, height: entry.fontSize * 1.15)
-    }
-
-    private func clockBlock(time: String, city: String, day: Bool) -> some View {
-        VStack(spacing: 3) {
-            Text(time)
-                .font(.system(size: entry.fontSize, weight: clockWeight()))
-                .foregroundColor(.white)
-                .contentTransition(.identity)
-            Text(city.uppercased())
-                .font(.system(size: 9, weight: .semibold))
-                .foregroundColor(.white.opacity(0.4))
-                .tracking(3)
-        }
-        .opacity(day ? 1.0 : 0.55)
-    }
-}
-
-// MARK: - Positioned background image
-
-/// Fills the available space with `image` (like scaledToFill) but lets the visible crop be
-/// panned via `posX`/`posY` in 0...1 (0.5 = centered). A small margin is always kept beyond the
-/// shown edges so the background blur never reveals a transparent border.
-struct PositionedImage: View {
-    let image: NSImage
-    let posX: Double
-    let posY: Double
-    /// Slight zoom so even the non-overflowing axis has a little pan room and blur margin.
-    private let zoom: CGFloat = 1.15
-    private let edgeMargin: CGFloat = 60   // covers the largest blur radius we allow
-
-    var body: some View {
-        GeometryReader { geo in
-            let imgW = max(image.size.width, 1)
-            let imgH = max(image.size.height, 1)
-            let scale = max(geo.size.width / imgW, geo.size.height / imgH) * zoom
-            let scaledW = imgW * scale
-            let scaledH = imgH * scale
-            Image(nsImage: image)
-                .resizable()
-                .frame(width: scaledW, height: scaledH)
-                .offset(x: offset(span: scaledW - geo.size.width, pos: posX),
-                        y: offset(span: scaledH - geo.size.height, pos: posY))
-        }
-    }
-
-    /// Maps a 0...1 position to an offset within `span` of overflow, reserving `edgeMargin` on
-    /// each shown side. Falls back to centering when there isn't enough overflow to pan safely.
-    private func offset(span: CGFloat, pos: Double) -> CGFloat {
-        guard span > 0 else { return 0 }
-        let usable = span - 2 * edgeMargin
-        if usable <= 0 { return -span / 2 }            // not enough room: center it
-        return -(edgeMargin + usable * CGFloat(pos))
     }
 }
 

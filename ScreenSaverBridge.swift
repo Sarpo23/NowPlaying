@@ -41,6 +41,14 @@ final class ScreenSaverBridge {
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return name.isEmpty ? defaultWallPlaylist : name
     }
+    /// Whether the saver's backdrop drifts and its card breathes, chosen in Settings (on
+    /// unless set otherwise). Handed to the saver in `state.json` like everything else.
+    nonisolated static let motionKey = "saverMotion"
+    nonisolated static var motionEnabled: Bool {
+        UserDefaults(suiteName: MusicPoller.groupID)?.object(forKey: motionKey) as? Bool ?? true
+    }
+    /// Posted by Settings when a saver option changes, so a running saver picks it up.
+    nonisolated static let saverSettingsDidChange = Notification.Name("NowPlayingSaverSettingsDidChange")
     private static let historyEdge = 512
     /// Picks up songs added to (or removed from) the playlist.
     private static let wallSyncInterval: TimeInterval = 30 * 60
@@ -92,6 +100,9 @@ final class ScreenSaverBridge {
         wallSyncTimer?.tolerance = 120
         NotificationCenter.default.addObserver(forName: Self.wallPlaylistDidChange, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.syncWallCovers() }
+        }
+        NotificationCenter.default.addObserver(forName: Self.saverSettingsDidChange, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.publish() }
         }
     }
 
@@ -286,6 +297,8 @@ final class ScreenSaverBridge {
     }
 
     private func write(_ state: [String: Any]) {
+        var state = state
+        state["motion"] = Self.motionEnabled
         guard let data = try? JSONSerialization.data(withJSONObject: state) else { return }
         do {
             try data.write(to: Self.folder.appendingPathComponent("state.json"), options: .atomic)
