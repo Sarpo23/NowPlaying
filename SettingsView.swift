@@ -297,7 +297,7 @@ struct SettingsView: View {
                 } header: {
                     Text("While Paused")
                 } footer: {
-                    Text("A song paused for this long is no longer shown, here or on the Lock Screen.")
+                    Text("A song paused for this long is no longer shown: not here, not on the Lock Screen, and not on the widget, whose clocks then grow.")
                 }
 
                 Section {
@@ -349,7 +349,7 @@ struct SettingsView: View {
     private var preview: some View {
         let model = WidgetFaceModel(
             date: now, title: trackTitle, artist: trackArtist, isPlaying: trackIsPlaying,
-            artwork: backgroundImage == nil ? artwork : nil, customBackground: backgroundImage,
+            artwork: backgroundImage == nil ? artwork : nil, cover: nil, customBackground: backgroundImage,
             backgroundBlur: backgroundBlur, backgroundPosX: backgroundPosX, backgroundPosY: backgroundPosY,
             fontSize: fontSize, fontWeight: fontWeight,
             city1Label: city1Label, city1Zone: city1Zone, city2Label: city2Label, city2Zone: city2Zone,
@@ -374,9 +374,11 @@ struct SettingsView: View {
     private func refreshPreview() {
         now = Date()
         let d = SettingsView.store
-        let title = d.string(forKey: "trackTitle") ?? ""
+        // A song paused past the idle time is off the widget, so it's off the preview too.
+        let idle = WidgetFaceModel.songIsIdle(at: now, in: d)
+        let title = idle ? "" : d.string(forKey: "trackTitle") ?? ""
         if title != trackTitle { trackTitle = title }
-        let artist = d.string(forKey: "trackArtist") ?? ""
+        let artist = idle ? "" : d.string(forKey: "trackArtist") ?? ""
         if artist != trackArtist { trackArtist = artist }
         let playing = d.bool(forKey: "isPlaying")
         if playing != trackIsPlaying { trackIsPlaying = playing }

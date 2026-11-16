@@ -55,7 +55,7 @@ struct NowPlayingProvider: TimelineProvider {
     func placeholder(in context: Context) -> NowPlayingEntry {
         NowPlayingEntry(face: WidgetFaceModel(
             date: .now, title: "Song Title", artist: "Artist Name", isPlaying: true,
-            artwork: nil, customBackground: nil, backgroundBlur: 30,
+            artwork: nil, cover: nil, customBackground: nil, backgroundBlur: 30,
             backgroundPosX: 0.5, backgroundPosY: 0.5,
             fontSize: 46, fontWeight: "light",
             city1Label: "BER", city1Zone: "Europe/Berlin",
@@ -64,7 +64,7 @@ struct NowPlayingProvider: TimelineProvider {
     }
 
     func getSnapshot(in context: Context, completion: @escaping (NowPlayingEntry) -> Void) {
-        completion(NowPlayingEntry(face: loadShared(at: .now)))
+        completion(NowPlayingEntry(face: loadShared(at: .now, family: context.family)))
     }
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<NowPlayingEntry>) -> Void) {
@@ -73,7 +73,8 @@ struct NowPlayingProvider: TimelineProvider {
         // Read defaults and decode the artwork/background images ONCE, then stamp each minute's
         // date onto that shared data. Decoding the (often >1 MB) cover per entry is what made the
         // widget crawl to update; the images don't change across the hours anyway.
-        let shared = loadShared(at: minuteStart)
+        let shared = loadShared(at: minuteStart, family: context.family)
+        let defaults = UserDefaults(suiteName: groupID)
         // One per-minute entry for the next half hour. WidgetKit renders and stores every
         // entry (with its background image) on each rebuild, at roughly 10 ms apiece — with
         // 120 entries every song change or button tap took ~1.2 s to show, and back-to-back
@@ -85,6 +86,12 @@ struct NowPlayingProvider: TimelineProvider {
         let entries = (0..<runwayMinutes).map { min in
             var face = shared
             face.date = Calendar.current.date(byAdding: .minute, value: min, to: minuteStart)!
+            // Checked per minute, so a song paused long enough leaves the widget (and the
+            // clocks grow) right on time, without the app having to say so.
+            if WidgetFaceModel.songIsIdle(at: face.date, in: defaults) {
+                face.title = ""
+                face.artist = ""
+            }
             return NowPlayingEntry(face: face)
         }
         let reload = Calendar.current.date(byAdding: .minute, value: runwayMinutes - 10, to: minuteStart)!
@@ -109,7 +116,7 @@ struct NowPlayingProvider: TimelineProvider {
 
     /// Everything the widget needs for one refresh, loaded a single time; the timeline then
     /// varies only the date.
-    private func loadShared(at date: Date) -> WidgetFaceModel {
+    private func loadShared(at date: Date, family: WidgetFamily) -> WidgetFaceModel {
         let d = UserDefaults(suiteName: groupID)
         let container = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: groupID)
         // Trust the saved track only while the main app is alive to keep it honest. The app
@@ -131,13 +138,16 @@ struct NowPlayingProvider: TimelineProvider {
         // playing (including after a reboot) — only the title/buttons row goes away.
         let artwork: NSImage? = customBackground != nil ? nil : container
             .flatMap { decodeSmall($0.appendingPathComponent("artwork.jpg"), maxEdge: heavyBlur ? 400 : 800) }
+        // Only the large face shows the cover as a picture; the others never pay for it.
+        let cover: NSImage? = family == .systemLarge
+            ? container.flatMap { decodeSmall($0.appendingPathComponent("artwork.jpg"), maxEdge: 320) } : nil
         let size = d?.double(forKey: "clockFontSize") ?? 0
         return WidgetFaceModel(
             date: date,
             title:  appAlive ? (d?.string(forKey: "trackTitle") ?? "") : "",
             artist: appAlive ? (d?.string(forKey: "trackArtist") ?? "") : "",
             isPlaying: appAlive && (d?.bool(forKey: "isPlaying") ?? false),
-            artwork: artwork, customBackground: customBackground,
+            artwork: artwork, cover: cover, customBackground: customBackground,
             backgroundBlur: blur,
             backgroundPosX: (d?.object(forKey: "backgroundPosX") as? Double) ?? 0.5,
             backgroundPosY: (d?.object(forKey: "backgroundPosY") as? Double) ?? 0.5,
@@ -154,22 +164,42 @@ struct NowPlayingProvider: TimelineProvider {
 
 // MARK: - View
 
-/// The face (WidgetFace.swift) with working buttons, over its backdrop. A click on the clocks
-/// opens the app's Settings; one on the song brings up the player it's playing in.
+/// The face for the widget's size (WidgetFace.swift) with working buttons, over its backdrop.
+/// A click on the clocks opens the app's Settings; one on the song brings up the player it's
+/// playing in. (The small size takes one destination for the whole widget: Settings.)
 struct NowPlayingWidgetView: View {
+    @Environment(\.widgetFamily) private var family
     let entry: NowPlayingEntry
 
+    private static let settings = URL(string: "nowplaying://settings")
+    private static let player = URL(string: "nowplaying://player")
+
     var body: some View {
-        WidgetFace(model: entry.face, clocksLink: URL(string: "nowplaying://settings"),
-                   songLink: URL(string: "nowplaying://player")) { kind, icon in
-            switch kind {
-            case .previous:  Button(intent: PreviousTrackIntent()) { icon }.buttonStyle(.plain)
-            case .playPause: Button(intent: TogglePlayPauseIntent()) { icon }.buttonStyle(.plain)
-            case .next:      Button(intent: NextTrackIntent()) { icon }.buttonStyle(.plain)
+        face
+            .containerBackground(for: .widget) {
+                WidgetFaceBackdrop(model: entry.face)
             }
+    }
+
+    @ViewBuilder
+    private var face: some View {
+        switch family {
+        case .systemSmall:
+            WidgetFaceSmall(model: entry.face, control: control)
+                .widgetURL(Self.settings)
+        case .systemLarge:
+            WidgetFaceLarge(model: entry.face, clocksLink: Self.settings, songLink: Self.player, control: control)
+        default:
+            WidgetFace(model: entry.face, clocksLink: Self.settings, songLink: Self.player, control: control)
         }
-        .containerBackground(for: .widget) {
-            WidgetFaceBackdrop(model: entry.face)
+    }
+
+    @ViewBuilder
+    private func control(_ kind: WidgetControl, _ icon: WidgetControlIcon) -> some View {
+        switch kind {
+        case .previous:  Button(intent: PreviousTrackIntent()) { icon }.buttonStyle(.plain)
+        case .playPause: Button(intent: TogglePlayPauseIntent()) { icon }.buttonStyle(.plain)
+        case .next:      Button(intent: NextTrackIntent()) { icon }.buttonStyle(.plain)
         }
     }
 }
@@ -185,6 +215,6 @@ struct NowPlayingWidget: Widget {
         }
         .configurationDisplayName("Now Playing")
         .description("What's playing in Apple Music or Spotify, with two world clocks")
-        .supportedFamilies([.systemMedium])
+        .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
     }
 }

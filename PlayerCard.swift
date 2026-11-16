@@ -234,14 +234,7 @@ struct LockScreenPlayerView: View {
     private var artwork: some View {
         ZStack {
             if let art = model.artwork {
-                Image(nsImage: art)
-                    .resizable()
-                    .interpolation(.high)
-                    .aspectRatio(contentMode: .fill)
-                    // A new song's cover grows into place over the old one as it fades.
-                    .id(ObjectIdentifier(art))
-                    .transition(.asymmetric(insertion: .scale(scale: 0.9).combined(with: .opacity),
-                                            removal: .opacity))
+                TransitioningCover(image: art)
             } else {
                 LinearGradient(colors: [Color(white: 0.32), Color(white: 0.16)],
                                startPoint: .topLeading, endPoint: .bottomTrailing)
@@ -263,18 +256,14 @@ struct LockScreenPlayerView: View {
         // …and its own colours glowing out from behind it, stronger while it plays.
         .background {
             if let glow = model.glow {
-                Image(nsImage: glow)
-                    .resizable()
+                DissolvingImage(image: glow)
                     .frame(width: Self.artworkSize + CoverGlow.reach * 2,
                            height: Self.artworkSize + CoverGlow.reach * 2)
                     .offset(y: 20)
                     .opacity(model.isPlaying ? 0.85 : 0.4)
-                    .id(ObjectIdentifier(glow))
-                    .transition(.opacity)
                     .allowsHitTesting(false)
             }
         }
-        .animation(.spring(response: 0.8, dampingFraction: 0.85), value: model.artwork.map(ObjectIdentifier.init))
         // Like Music's own player: the cover sits back a little while paused.
         .scaleEffect(model.isPlaying ? 1 : 0.9)
         .animation(.spring(response: 0.5, dampingFraction: 0.72), value: model.isPlaying)
@@ -343,6 +332,204 @@ struct LockScreenPlayerView: View {
         .frame(width: Self.barWidth, height: controlsVisible ? Self.barHeight : Self.compactBarHeight)
         .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
         .shadow(color: .black.opacity(0.2), radius: 16, y: 8)
+    }
+}
+
+// MARK: - Cover change
+
+/// A cover that gives way to the next song's by melting into a blur, out of which the new one
+/// sharpens — the way the backdrop behind it is made.
+struct TransitioningCover: NSViewRepresentable {
+    let image: NSImage
+
+    func makeNSView(context: Context) -> CoverTransitionView { CoverTransitionView() }
+
+    func updateNSView(_ view: CoverTransitionView, context: Context) {
+        view.show(image)
+    }
+}
+
+/// Plays the cover change in Core Animation — a second and a bit of the render server fading
+/// a few layers, with no per-frame work here — as a pull of focus: the old cover goes softly,
+/// then deeply out of focus, the new one comes back through the same two steps, and the whole
+/// picture swells by a hair at the blurriest point, the way a lens breathes. Every step fades
+/// in over the one before, which stays solid underneath, so the cover's square is always
+/// covered by a solid picture — never two half-transparent ones with the backdrop showing
+/// through both. The blurred pictures are made once, up front: a live blur would be redone
+/// on every frame.
+final class CoverTransitionView: NSView {
+    /// How long the change takes; the glow behind the cover turns over in the same time.
+    static let duration: CFTimeInterval = 1.35
+
+    /// The steps between the two sharp covers: how blurred (as a fraction of the cover's
+    /// side), and when each fades in (fractions of `duration`).
+    private static let softness: [CGFloat] = [0.022, 0.085]
+    private static let oldSteps: [(start: Double, end: Double)] = [(0.00, 0.20), (0.13, 0.40)]
+    private static let newSteps: [(start: Double, end: Double)] = [(0.32, 0.62), (0.54, 0.80)]   // deep, then soft
+    private static let sharpStep = (start: 0.72, end: 1.0)
+    /// How much the picture swells at the blurriest point.
+    private static let swell: CGFloat = 1.035
+
+    private var shown: NSImage?
+    /// Holds the pictures, and is what swells.
+    private let stage = CALayer()
+    private var current: CALayer?
+    /// Layers on their way out, removed when the change is over.
+    private var leaving: [CALayer] = []
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        layer?.masksToBounds = true
+        layer?.addSublayer(stage)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    override func layout() {
+        super.layout()
+        guard stage.bounds.size != bounds.size else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        stage.bounds = bounds
+        stage.position = CGPoint(x: bounds.midX, y: bounds.midY)
+        stage.sublayers?.forEach { $0.frame = bounds }
+        CATransaction.commit()
+    }
+
+    func show(_ image: NSImage) {
+        guard image !== shown, let picture = image.cgImage(forProposedRect: nil, context: nil, hints: nil)
+        else { return }
+        let isFirst = shown == nil
+        shown = image
+
+        // A change still under way is cut short: its new cover becomes the old one of this.
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        leaving.forEach { $0.removeFromSuperlayer() }
+        leaving = []
+        current?.removeAllAnimations()
+        stage.removeAllAnimations()
+        let incoming = pictureLayer(picture)
+        stage.addSublayer(incoming)
+        CATransaction.commit()
+
+        guard !isFirst, let outgoing = current, bounds.width > 0 else {
+            current?.removeFromSuperlayer()
+            current = incoming
+            return
+        }
+        current = incoming
+        leaving = [outgoing]
+
+        CATransaction.begin()
+        CATransaction.setCompletionBlock { [weak self, weak incoming] in
+            // Unless a newer change has taken over meanwhile.
+            guard let self, self.current === incoming else { return }
+            self.leaving.forEach { $0.removeFromSuperlayer() }
+            self.leaving = []
+        }
+        // Out of focus: the old cover, softly then deeply blurred…
+        if let old = outgoing.contents {
+            for (softness, step) in zip(Self.softness, Self.oldSteps) {
+                addStep(Self.blurred(old as! CGImage, by: softness), below: incoming, step)
+            }
+        }
+        // …and back: the new one, deeply then softly blurred, then sharp.
+        for (softness, step) in zip(Self.softness.reversed(), Self.newSteps) {
+            addStep(Self.blurred(picture, by: softness), below: incoming, step)
+        }
+        fadeIn(incoming, Self.sharpStep)
+
+        let breathe = CAKeyframeAnimation(keyPath: "transform.scale")
+        breathe.values = [1, Self.swell, 1]
+        breathe.keyTimes = [0, 0.46, 1]
+        breathe.timingFunctions = [CAMediaTimingFunction(name: .easeInEaseOut), CAMediaTimingFunction(name: .easeInEaseOut)]
+        breathe.duration = Self.duration
+        breathe.preferredFrameRateRange = Self.frameRate
+        stage.add(breathe, forKey: "breathe")
+        CATransaction.commit()
+    }
+
+    private func addStep(_ picture: CGImage?, below incoming: CALayer, _ step: (start: Double, end: Double)) {
+        guard let picture else { return }
+        let layer = pictureLayer(picture)
+        stage.insertSublayer(layer, below: incoming)
+        leaving.append(layer)
+        fadeIn(layer, step)
+    }
+
+    private func pictureLayer(_ picture: CGImage) -> CALayer {
+        let layer = CALayer()
+        layer.frame = bounds
+        layer.contents = picture
+        layer.contentsGravity = .resizeAspectFill
+        layer.minificationFilter = .trilinear          // covers are far larger than shown
+        layer.masksToBounds = true
+        return layer
+    }
+
+    private static func blurred(_ picture: CGImage, by softness: CGFloat) -> CGImage? {
+        let side: CGFloat = 320                         // it's all blur: small is enough
+        let small = CIImage(cgImage: picture).transformed(by: CGAffineTransform(
+            scaleX: side / CGFloat(picture.width), y: side / CGFloat(picture.height)))
+        let soft = small.clampedToExtent().applyingGaussianBlur(sigma: side * softness)
+        return CoverBackdrop.context.createCGImage(soft, from: small.extent)
+    }
+
+    /// A change this short is worth playing smoothly; everything that runs all the time here
+    /// stays at 30 fps or under.
+    private static let frameRate = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
+
+    /// Fades `layer` in over its step; until then it stays invisible.
+    private func fadeIn(_ layer: CALayer, _ step: (start: Double, end: Double)) {
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = 0
+        fade.toValue = 1
+        fade.duration = (step.end - step.start) * Self.duration
+        fade.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        fade.preferredFrameRateRange = Self.frameRate
+        if step.start > 0 {
+            fade.beginTime = layer.convertTime(CACurrentMediaTime(), from: nil) + step.start * Self.duration
+            fade.fillMode = .backwards
+        }
+        layer.add(fade, forKey: "opacity")
+    }
+}
+
+/// A picture that dissolves into its replacement — for the glow behind the cover, which is
+/// too soft for anything else to read. Capped at 30 fps.
+private struct DissolvingImage: NSViewRepresentable {
+    static var duration: CFTimeInterval { CoverTransitionView.duration }
+
+    let image: NSImage
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        view.wantsLayer = true
+        view.layer?.contentsGravity = .resizeAspectFill
+        view.layer?.masksToBounds = true
+        return view
+    }
+
+    func updateNSView(_ view: NSView, context: Context) {
+        guard context.coordinator.shown !== image, let layer = view.layer else { return }
+        if context.coordinator.shown != nil {
+            let dissolve = CATransition()
+            dissolve.type = .fade
+            dissolve.duration = Self.duration
+            dissolve.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            dissolve.preferredFrameRateRange = CAFrameRateRange(minimum: 15, maximum: 30, preferred: 30)
+            layer.add(dissolve, forKey: "dissolve")
+        }
+        context.coordinator.shown = image
+        layer.contents = image.cgImage(forProposedRect: nil, context: nil, hints: nil)
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    final class Coordinator {
+        var shown: NSImage?
     }
 }
 

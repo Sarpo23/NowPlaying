@@ -1,18 +1,20 @@
 import SwiftUI
 
-// The face of the desktop widget — two world clocks, and under them the song with its
-// buttons while there is one. Compiled into both the widget extension, which draws it on the
-// desktop, and the app, whose Settings window shows the very same view as its preview, so
-// what Settings shows is exactly what the widget will look like.
+// The faces of the desktop widget, one per size — world clocks, and the song with its buttons
+// while there is one. Compiled into both the widget extension, which draws them on the
+// desktop, and the app, whose Settings window shows the medium one (the very same view) as
+// its preview, so what Settings shows is exactly what the widget will look like.
 
-/// Everything the face shows.
+/// Everything a face shows.
 struct WidgetFaceModel {
     var date: Date
     var title: String
     var artist: String
     var isPlaying: Bool
-    /// The album cover, used as the background unless a custom picture is set.
+    /// The album cover, used (blurred) as the background unless a custom picture is set.
     var artwork: NSImage?
+    /// The album cover again, sharp, for the large face, which shows it as a picture.
+    var cover: NSImage?
     var customBackground: NSImage?
     var backgroundBlur: Double
     var backgroundPosX: Double   // 0 = left, 0.5 = center, 1 = right
@@ -23,16 +25,30 @@ struct WidgetFaceModel {
     var city1Zone: String
     var city2Label: String
     var city2Zone: String
-    /// Whether the clocks grow into the song row's space while no song is up.
+    /// Whether the clocks grow into the song's space while no song is up.
     var growsWhenIdle: Bool
     /// 12-hour time with AM/PM beside the city, instead of 24-hour.
     var uses12Hour: Bool
+
+    var hasSong: Bool { !title.isEmpty }
 
     static let groupID = "88C626N4HN.samuel.NowPlaying"
     /// Group-defaults key for `growsWhenIdle` (on unless set otherwise).
     static let growsWhenIdleKey = "clockGrowsWhenIdle"
     /// Group-defaults key for `uses12Hour` (off unless set otherwise).
     static let uses12HourKey = "clock12Hour"
+
+    /// A song paused for longer than the idle time chosen in Settings isn't "now playing" any
+    /// more: the faces drop it and give its room to the clocks, as the screen saver and the
+    /// lock screen do (`MusicPoller.idleAfter`). Never while it plays, however long.
+    /// `pausedSince` and the idle minutes are what the app keeps in the group defaults.
+    static func songIsIdle(at date: Date, in defaults: UserDefaults?) -> Bool {
+        guard let defaults, !defaults.bool(forKey: "isPlaying") else { return false }
+        let pausedSince = defaults.double(forKey: "pausedSince")
+        guard pausedSince > 0 else { return false }
+        let minutes = defaults.integer(forKey: "idleMinutes")
+        return date.timeIntervalSince1970 - pausedSince >= Double(minutes > 0 ? minutes : 30) * 60
+    }
 }
 
 enum WidgetControl { case previous, playPause, next }
@@ -42,16 +58,21 @@ struct WidgetControlIcon: View {
     let symbol: String
     let size: CGFloat
     let opacity: Double
+    var width: CGFloat = 34
+    var height: CGFloat = 30
 
     var body: some View {
         Image(systemName: symbol)
             .font(.system(size: size))
             .foregroundColor(.white.opacity(opacity))
-            .frame(width: 34, height: 30)
+            .frame(width: width, height: height)
             .contentShape(Rectangle())
     }
 }
 
+// MARK: - Medium
+
+/// Two clocks side by side, and under them the song with its buttons.
 struct WidgetFace<Control: View>: View {
     /// The widget's size on the desktop (systemMedium on macOS), its corner radius, and the
     /// margin the system keeps around its content — for showing the face outside a widget.
@@ -68,27 +89,15 @@ struct WidgetFace<Control: View>: View {
     /// App Intent button in the widget, the bare icon in the preview.
     @ViewBuilder let control: (WidgetControl, WidgetControlIcon) -> Control
 
-    private var hasSong: Bool { !model.title.isEmpty }
-
-    /// The clocks take the room the song row leaves free: with no song up they grow, so the
-    /// time reads from further away; with one, they go back to the size set in Settings.
-    private var clockSize: CGFloat {
-        guard !hasSong, model.growsWhenIdle else { return model.fontSize }
-        // 55 is the largest at which two clocks still sit side by side (the width is the limit).
-        return max(model.fontSize, min(model.fontSize * 1.28, 55))
-    }
-
-    private var grown: Bool { clockSize > model.fontSize }
-
     var body: some View {
         VStack(spacing: 0) {
             Spacer()
-            clocks
+            WidgetClocksRow(model: model, link: clocksLink)
             Spacer()
 
-            if hasSong {
+            if model.hasSong {
                 HStack(alignment: .center) {
-                    song
+                    WidgetSongText(model: model, link: songLink)
                     Spacer()
                     HStack(spacing: 4) {
                         control(.previous, WidgetControlIcon(symbol: "backward.fill", size: 13, opacity: 0.85))
@@ -106,78 +115,201 @@ struct WidgetFace<Control: View>: View {
         }
         .padding(.top, 16)
     }
+}
 
-    @ViewBuilder
-    private var song: some View {
-        let text = VStack(alignment: .leading, spacing: 2) {
-            Text(model.title)
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundColor(.white)
-                .lineLimit(1)
-            if !model.artist.isEmpty {
-                Text(model.artist)
-                    .font(.system(size: 10))
-                    .foregroundColor(.white.opacity(0.66))
-                    .lineLimit(1)
+// MARK: - Large
+
+/// The two clocks on top, and under them the album cover as a picture, with the song and its
+/// buttons.
+struct WidgetFaceLarge<Control: View>: View {
+    let model: WidgetFaceModel
+    var clocksLink: URL?
+    var songLink: URL?
+    @ViewBuilder let control: (WidgetControl, WidgetControlIcon) -> Control
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if model.hasSong {
+                WidgetClocksRow(model: model, link: clocksLink)
+                    .padding(.top, 10)
+                Spacer(minLength: 10)
+                cover
+                Spacer(minLength: 10)
+                WidgetSongText(model: model, link: songLink, alignment: .center, titleSize: 13, artistSize: 11)
+                    .padding(.horizontal, 12)
+                HStack(spacing: 10) {
+                    control(.previous, WidgetControlIcon(symbol: "backward.fill", size: 15, opacity: 0.85, width: 40))
+                    control(.playPause, WidgetControlIcon(symbol: model.isPlaying ? "pause.fill" : "play.fill",
+                                                          size: 22, opacity: 1, width: 44))
+                    control(.next, WidgetControlIcon(symbol: "forward.fill", size: 15, opacity: 0.85, width: 40))
+                }
+                .padding(.top, 4)
+            } else if model.growsWhenIdle {
+                // No song: the clocks take the whole face, one above the other, far larger
+                // than they could ever be side by side.
+                Spacer()
+                stackedClocks
+                Spacer()
+            } else {
+                Spacer()
+                WidgetClocksRow(model: model, link: clocksLink)
+                Spacer()
             }
-        }
-        if let songLink {
-            Link(destination: songLink) { text }
-        } else {
-            text
         }
     }
 
     @ViewBuilder
-    private var clocks: some View {
+    private var stackedClocks: some View {
+        let clocks = VStack(spacing: 14) {
+            WidgetClock(model: model, zone: model.city1Zone, city: model.city1Label, size: 84, labelSize: 12)
+            Capsule()
+                .fill(Color.white.opacity(0.25))
+                .frame(width: 120, height: 1.5)
+            WidgetClock(model: model, zone: model.city2Zone, city: model.city2Label, size: 84, labelSize: 12)
+        }
+        if let clocksLink {
+            Link(destination: clocksLink) { clocks }
+        } else {
+            clocks
+        }
+    }
+
+    @ViewBuilder
+    private var cover: some View {
+        if let picture = model.cover {
+            let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+            let image = Image(nsImage: picture)
+                .resizable()
+                .interpolation(.high)
+                .aspectRatio(contentMode: .fill)
+                .frame(width: 144, height: 144)
+                .clipShape(shape)
+                .overlay { shape.strokeBorder(.white.opacity(0.14), lineWidth: 0.5) }
+                .shadow(color: .black.opacity(0.35), radius: 10, y: 5)
+            if let songLink {
+                Link(destination: songLink) { image }
+            } else {
+                image
+            }
+        }
+    }
+}
+
+// MARK: - Small
+
+/// One large clock with the second city's time beside its name, and the song with a
+/// play/pause button.
+struct WidgetFaceSmall<Control: View>: View {
+    let model: WidgetFaceModel
+    @ViewBuilder let control: (WidgetControl, WidgetControlIcon) -> Control
+
+    /// Sized for the narrow face rather than from Settings, and a little larger with no song.
+    private var clockSize: CGFloat {
+        !model.hasSong && model.growsWhenIdle ? 46 : 40
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Spacer(minLength: 0)
+            WidgetClock(model: model, zone: model.city1Zone, city: model.city1Label,
+                        size: clockSize, labelSize: 10)
+            // The second city, small: its name and its time on one line.
+            Text("\(model.city2Label.uppercased())  \(WidgetClock.time(model.uses12Hour ? "h:mm a" : "HH:mm", zone: model.city2Zone, at: model.date))")
+                .font(.system(size: 10, weight: .semibold))
+                .monospacedDigit()
+                .foregroundColor(.white.opacity(WidgetClock.isDaytime(zone: model.city2Zone, at: model.date) ? 0.6 : 0.36))
+                .tracking(1.5)
+                .lineLimit(1)
+                .padding(.top, 5)
+            Spacer(minLength: 0)
+
+            if model.hasSong {
+                HStack(alignment: .center, spacing: 2) {
+                    WidgetSongText(model: model, link: nil)
+                    Spacer(minLength: 0)
+                    control(.playPause, WidgetControlIcon(symbol: model.isPlaying ? "pause.fill" : "play.fill",
+                                                          size: 16, opacity: 1, width: 28))
+                }
+                .padding(.trailing, -6)
+            }
+        }
+    }
+}
+
+// MARK: - Parts
+
+/// The two clocks side by side with a divider between them. They take the room the song
+/// leaves free: with no song up they grow, so the time reads from further away; with one,
+/// they go back to the size set in Settings.
+struct WidgetClocksRow: View {
+    let model: WidgetFaceModel
+    /// Where a click on the clocks leads; nil leaves them inert.
+    var link: URL?
+
+    private var clockSize: CGFloat {
+        guard !model.hasSong, model.growsWhenIdle else { return model.fontSize }
+        // 55 is the largest at which two clocks still sit side by side (the width is the limit).
+        return max(model.fontSize, min(model.fontSize * 1.28, 55))
+    }
+
+    private var grown: Bool { clockSize > model.fontSize }
+
+    var body: some View {
         let row = HStack(spacing: 0) {
             Spacer()
-            clockBlock(zone: model.city1Zone, city: model.city1Label)
+            WidgetClock(model: model, zone: model.city1Zone, city: model.city1Label,
+                        size: clockSize, labelSize: grown ? 11 : 10)
             Spacer()
-            divider
+            // Deliberately static: it used to be a live-filling seconds indicator
+            // (ProgressView(timerInterval:)), but that made NotificationCenter and WindowServer
+            // redraw the widget continuously and drained the battery.
+            Capsule()
+                .fill(Color.white.opacity(0.25))
+                .frame(width: 1.5, height: clockSize * 1.15)
             Spacer()
-            clockBlock(zone: model.city2Zone, city: model.city2Label)
+            WidgetClock(model: model, zone: model.city2Zone, city: model.city2Label,
+                        size: clockSize, labelSize: grown ? 11 : 10)
             Spacer()
         }
         // The larger clocks borrow a little of the side margins.
         .padding(.horizontal, grown ? -12 : 0)
 
-        if let clocksLink {
-            Link(destination: clocksLink) { row }
+        if let link {
+            Link(destination: link) { row }
         } else {
             row
         }
     }
+}
 
-    /// The divider between the two clocks. Deliberately static: it used to be a live-filling
-    /// seconds indicator (ProgressView(timerInterval:)), but that made NotificationCenter and
-    /// WindowServer redraw the widget continuously and drained the battery.
-    private var divider: some View {
-        Capsule()
-            .fill(Color.white.opacity(0.25))
-            .frame(width: 1.5, height: clockSize * 1.15)
-    }
+/// One city's time over its short name. A city where it's night sits back.
+struct WidgetClock: View {
+    let model: WidgetFaceModel
+    let zone: String
+    let city: String
+    let size: CGFloat
+    let labelSize: CGFloat
 
-    private func clockBlock(zone: String, city: String) -> some View {
+    var body: some View {
         VStack(spacing: 3) {
-            Text(time(zone: zone))
-                .font(.system(size: clockSize, weight: clockWeight))
+            Text(Self.time(model.uses12Hour ? "h:mm" : "HH:mm", zone: zone, at: model.date))
+                .font(.system(size: size, weight: weight))
                 // Every digit the same width, so the time doesn't shift as the minutes change.
                 .monospacedDigit()
                 // Never squeezed by the spacers around it (which a scalable text would be).
                 .fixedSize()
                 .foregroundColor(.white)
                 .contentTransition(.identity)
-            Text(label(city: city, zone: zone))
-                .font(.system(size: grown ? 11 : 10, weight: .semibold))
+            // In 12-hour time, AM or PM goes here: there's no room for it beside the digits.
+            Text(model.uses12Hour ? "\(city.uppercased()) · \(Self.time("a", zone: zone, at: model.date))" : city.uppercased())
+                .font(.system(size: labelSize, weight: .semibold))
                 .foregroundColor(.white.opacity(0.6))
                 .tracking(3)
         }
-        // A city where it's night sits back.
-        .opacity(isDaytime(zone: zone) ? 1.0 : 0.55)
+        .opacity(Self.isDaytime(zone: zone, at: model.date) ? 1.0 : 0.55)
     }
 
-    private var clockWeight: Font.Weight {
+    private var weight: Font.Weight {
         switch model.fontWeight {
         case "thin":    return .thin
         case "regular": return .regular
@@ -185,33 +317,54 @@ struct WidgetFace<Control: View>: View {
         }
     }
 
-    private func time(zone: String) -> String {
-        formatted(model.uses12Hour ? "h:mm" : "HH:mm", zone: zone)
-    }
-
-    /// The city's short name; in 12-hour time, with AM or PM after it.
-    private func label(city: String, zone: String) -> String {
-        model.uses12Hour ? "\(city.uppercased()) · \(formatted("a", zone: zone))" : city.uppercased()
-    }
-
-    private func formatted(_ format: String, zone: String) -> String {
+    static func time(_ format: String, zone: String, at date: Date) -> String {
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")   // "AM"/"PM" whatever the Mac's language
         f.dateFormat = format
         f.timeZone = TimeZone(identifier: zone)
-        return f.string(from: model.date)
+        return f.string(from: date)
     }
 
     /// True when it's daytime (07:00–18:59) in the given zone.
-    private func isDaytime(zone: String) -> Bool {
+    static func isDaytime(zone: String, at date: Date) -> Bool {
         var cal = Calendar.current
         cal.timeZone = TimeZone(identifier: zone) ?? .current
-        let hour = cal.component(.hour, from: model.date)
+        let hour = cal.component(.hour, from: date)
         return hour >= 7 && hour < 19
     }
 }
 
-/// What lies behind the face: the custom picture (if chosen in Settings), which wins and can
+/// The song's title over its artist.
+struct WidgetSongText: View {
+    let model: WidgetFaceModel
+    /// Where a click leads; nil leaves the text inert.
+    var link: URL?
+    var alignment: HorizontalAlignment = .leading
+    var titleSize: CGFloat = 11
+    var artistSize: CGFloat = 10
+
+    var body: some View {
+        let text = VStack(alignment: alignment, spacing: 2) {
+            Text(model.title)
+                .font(.system(size: titleSize, weight: .semibold))
+                .foregroundColor(.white)
+                .lineLimit(1)
+            if !model.artist.isEmpty {
+                Text(model.artist)
+                    .font(.system(size: artistSize))
+                    .foregroundColor(.white.opacity(0.66))
+                    .lineLimit(1)
+            }
+        }
+        if let link {
+            Link(destination: link) { text }
+        } else {
+            text
+        }
+    }
+}
+
+/// What lies behind a face: the custom picture (if chosen in Settings), which wins and can
 /// be panned to show the part you want; otherwise the album cover, centered; otherwise a
 /// dark gradient.
 struct WidgetFaceBackdrop: View {
