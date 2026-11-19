@@ -41,7 +41,18 @@ class MusicPoller: NSObject {
     /// tracks often expose their art a moment after they start, so the first retries come
     /// quickly; after the last one we give up on that track rather than hit the network and
     /// the player for the rest of the song.
-    private static let artworkRetryDelays: [TimeInterval] = [2, 5, 15, 60]
+    ///
+    /// Streamed tracks can take several seconds to hand over their art (seen: ~9 s), so the
+    /// first retries come every second — one cheap question to Music each — and the new cover
+    /// lands within a second of Music having it.
+    private static let artworkRetryDelays: [TimeInterval] = Array(repeating: 1, count: 15) + [5, 15, 60]
+    /// The catalog lookup (network) only runs on these attempts (1-based): the first, and now
+    /// and again after, while Music is still loading its own copy — the one to trust.
+    private static let catalogAttempts: Set<Int> = [1, 6, 16, 17, 18, 19]
+    /// The album the cover on disk belongs to.
+    private var lastArtAlbum: String?
+    /// After this many failed attempts (about two seconds) the neutral cover goes up.
+    private static let placeholderAfterAttempts = 2
 
     /// How long "nothing playing" must persist, while the player is still open, before the
     /// widget hides the track and buttons. See `apply`.
@@ -291,24 +302,54 @@ class MusicPoller: NSObject {
         let info = resumingSelfPause(info)
         current = info
 
-        // 1. Track metadata first — and reload right away. This must NEVER wait on the
-        //    artwork lookup below, which can take seconds when the cover isn't local and
-        //    we fall back to the network. Otherwise the widget keeps showing the previous
-        //    song/album until the next track change.
+        // 1. Track metadata first. The lock screen and the screen saver get it right away;
+        //    the widget waits a moment for the new cover (see `reloadWidget`), but never for
+        //    long: the artwork lookup below can take seconds when the cover isn't local.
         let isPlaying = info?.isPlaying ?? false
         updatePausedSince(info)
         if info?.key != lastTrack || isPlaying != lastIsPlaying || !didSyncOnce {
-            if info?.key != lastTrack { lastTrackChange = Date() }
+            let newTrack = info?.key != lastTrack
+            if newTrack { lastTrackChange = Date() }
             didSyncOnce   = true
             lastTrack     = info?.key
             lastIsPlaying = isPlaying
             Self.saveToGroup(info)
-            WidgetCenter.shared.reloadAllTimelines()
+            // A new song whose cover isn't in yet: one reload for both, if the cover is quick.
+            reloadWidget(after: newTrack && info != nil && info?.key != lastArtTrack ? Self.coverWait : 0)
             updateHandlers.forEach { $0(info) }
         }
 
         // 2. Then chase the artwork separately.
         if let info { chaseArtwork(for: info) }
+    }
+
+    /// The system lets the widget reload only about once every five seconds; requests in
+    /// between wait their turn. A song change used to spend two — the title, then the cover a
+    /// moment later — so the cover showed up five seconds after the title, and skipping
+    /// through songs left the widget further and further behind. Now the title waits this
+    /// long for the cover, and both go in one reload; a cover that takes longer follows in its
+    /// own.
+    private static let coverWait: TimeInterval = 1.5
+    private var pendingReload: Task<Void, Never>?
+
+    private func reloadWidget(after delay: TimeInterval = 0) {
+        pendingReload?.cancel()
+        pendingReload = nil
+        guard delay > 0 else {
+            WidgetCenter.shared.reloadAllTimelines()
+            return
+        }
+        pendingReload = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            guard !Task.isCancelled else { return }
+            self?.pendingReload = nil
+            WidgetCenter.shared.reloadAllTimelines()
+        }
+    }
+
+    /// Sends a reload that is waiting for the cover now, if there is one.
+    private func flushPendingReload() {
+        if pendingReload != nil { reloadWidget() }
     }
 
     /// Tracks when playback stopped. It's saved with the track's identity, so an app restart
@@ -389,6 +430,7 @@ class MusicPoller: NSObject {
             artRetryTask?.cancel()
             artChaseTrack = info.key
             lastArtTrack = info.key
+            flushPendingReload()
             return
         }
         if info.key != artChaseTrack {
@@ -402,22 +444,45 @@ class MusicPoller: NSObject {
         isFetchingArt = true
         artAttempts += 1
 
+        let useCatalog = Self.catalogAttempts.contains(artAttempts)
+        let installedAlbum = lastArtAlbum
         Task {
             let result = await Task.detached(priority: .userInitiated) {
-                await MusicPoller.acquireArtwork(info, to: url)
+                await MusicPoller.acquireArtwork(info, to: url, useCatalog: useCatalog, installedAlbum: installedAlbum)
             }.value
             self.isFetchingArt = false
             guard info.key == self.artChaseTrack else { return }  // track moved on meanwhile
             switch result {
             case .updated:
                 self.lastArtTrack = info.key
+                self.lastArtAlbum = info.album
                 self.lastArtURL = info.artworkURLString
-                WidgetCenter.shared.reloadAllTimelines()
+                self.reloadWidget()
                 self.updateHandlers.forEach { $0(self.current) }
             case .unchanged:
                 self.lastArtTrack = info.key
+                self.lastArtAlbum = info.album
                 self.lastArtURL = info.artworkURLString
+                self.flushPendingReload()
             case .failed:
+                // Still nothing a couple of seconds in: put up a neutral cover rather than
+                // leave the previous song's showing as if it were this one's — some tracks have
+                // no artwork at all, in Music or in the catalog. The hunt goes on, and the real
+                // cover replaces this one if it turns up.
+                if self.artAttempts == Self.placeholderAfterAttempts {
+                    Task {
+                        let placed = await Task.detached(priority: .userInitiated) {
+                            MusicPoller.installPlaceholder(to: url)
+                        }.value
+                        guard info.key == self.artChaseTrack, self.lastArtTrack != info.key else { return }
+                        if placed == .updated {
+                            self.reloadWidget()
+                            self.updateHandlers.forEach { $0(self.current) }
+                        } else {
+                            self.flushPendingReload()
+                        }
+                    }
+                }
                 if self.artAttempts <= Self.artworkRetryDelays.count {
                     let delay = Self.artworkRetryDelays[self.artAttempts - 1]
                     self.nextArtAttempt = Date().addingTimeInterval(delay)
@@ -619,7 +684,8 @@ class MusicPoller: NSObject {
     /// placeholder, the public iTunes catalog. Leaves existing files untouched if the new cover
     /// is visually identical to the current one (so changing tracks within an album doesn't
     /// replay the blur transition), or if no usable cover was found.
-    private static nonisolated func acquireArtwork(_ info: TrackInfo, to url: URL) async -> ArtworkResult {
+    private static nonisolated func acquireArtwork(_ info: TrackInfo, to url: URL, useCatalog: Bool = true,
+                                                   installedAlbum: String? = nil) async -> ArtworkResult {
         let title = info.title, artist = info.artist, album = info.album
         let tmp = url.deletingLastPathComponent().appendingPathComponent("artwork_tmp.jpg")
         defer { try? FileManager.default.removeItem(at: tmp) }
@@ -658,10 +724,28 @@ class MusicPoller: NSObject {
             try? FileManager.default.removeItem(at: tmp)
         }
 
-        // 2. Fallback: the public iTunes catalog — by song first, then by album. The album
+        // 2. The system's Now Playing service: the very picture the player is showing. Music
+        //    doesn't hand AppleScript the cover of a streamed song that isn't in the library
+        //    ("0 artworks"), and the catalog doesn't always have it either — but Music always
+        //    publishes it here. Only taken when it's for this song; and if it's the cover
+        //    already up while the album has changed, it's the last song's still lingering,
+        //    so it's asked for again in a moment.
+        if let published = nowPlayingArtwork(to: tmp),
+           textMatches(published.title, title), textMatches(published.artist, artist),
+           isUsableArtwork(at: tmp) {
+            let result = install(tmp, to: url)
+            let stale = result == .unchanged && installedAlbum.map { !textMatches($0, album) } == true
+            if result != .failed, !stale {
+                artLog.debug("now-playing artwork ok for \(title, privacy: .public)")
+                return result
+            }
+        }
+        try? FileManager.default.removeItem(at: tmp)
+
+        // 3. Fallback: the public iTunes catalog — by song first, then by album. The album
         //    lookup is what rescues the first track of a freshly started album: every track
         //    shares the same cover, so it matches even when the song title alone doesn't.
-        if let data = await fetchITunesArtwork(title: title, artist: artist, album: album),
+        if useCatalog, let data = await fetchITunesArtwork(title: title, artist: artist, album: album),
            (try? data.write(to: tmp)) != nil, isUsableArtwork(at: tmp) {
             let result = install(tmp, to: url)
             if result != .failed {
@@ -760,6 +844,71 @@ class MusicPoller: NSObject {
 
     /// Atomically swaps the freshly written `tmp` file in as the live artwork, skipping the
     /// write altogether when the new cover is identical to what's already on disk.
+    /// Installs a neutral "no cover" picture — a dark gradient with a music note — the way a
+    /// real cover would be, so the widget, the lock screen and the screen saver all show it
+    /// without knowing it's not one.
+    private nonisolated static func installPlaceholder(to url: URL) -> ArtworkResult {
+        let side = 800
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let ctx = CGContext(data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: space, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue),
+              let gradient = CGGradient(colorsSpace: space, colors: [
+                  CGColor(srgbRed: 0.30, green: 0.30, blue: 0.33, alpha: 1),
+                  CGColor(srgbRed: 0.12, green: 0.12, blue: 0.14, alpha: 1)] as CFArray, locations: [0, 1])
+        else { return .failed }
+        ctx.drawLinearGradient(gradient, start: CGPoint(x: 0, y: CGFloat(side)), end: CGPoint(x: CGFloat(side), y: 0), options: [])
+        let config = NSImage.SymbolConfiguration(pointSize: 220, weight: .regular)
+        if let note = NSImage(systemSymbolName: "music.note", accessibilityDescription: nil)?.withSymbolConfiguration(config) {
+            let tinted = NSImage(size: note.size, flipped: false) { rect in
+                note.draw(in: rect)
+                NSColor(white: 1, alpha: 0.3).set()
+                rect.fill(using: .sourceAtop)
+                return true
+            }
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: false)
+            tinted.draw(in: NSRect(x: (CGFloat(side) - note.size.width) / 2, y: (CGFloat(side) - note.size.height) / 2,
+                                   width: note.size.width, height: note.size.height))
+            NSGraphicsContext.restoreGraphicsState()
+        }
+        guard let image = ctx.makeImage(),
+              let jpeg = NSBitmapImageRep(cgImage: image).representation(using: .jpeg, properties: [.compressionFactor: 0.9])
+        else { return .failed }
+        let tmp = url.deletingLastPathComponent().appendingPathComponent("artwork_placeholder_tmp.jpg")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        guard (try? jpeg.write(to: tmp)) != nil else { return .failed }
+        return install(tmp, to: url)
+    }
+
+    /// Asks the system's Now Playing service for the current item, writing its artwork to
+    /// `file`; returns the item's title and artist, or nil when there's no answer. Since macOS
+    /// 15.4 that service only answers platform binaries, so the asking is done by
+    /// /usr/bin/perl, which is one, with a small library of ours loaded into it
+    /// (NowPlayingArtworkHelper/). A quarter of a second; given up after four.
+    private nonisolated static func nowPlayingArtwork(to file: URL) -> (title: String, artist: String)? {
+        guard let script = Bundle.main.url(forResource: "now-playing-artwork", withExtension: "pl"),
+              let library = Bundle.main.url(forResource: "libNowPlayingArtwork", withExtension: "dylib")
+        else { return nil }
+        try? FileManager.default.removeItem(at: file)
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/perl")
+        process.arguments = [script.path, library.path]
+        process.environment = ["NOWPLAYING_ARTWORK_OUT": file.path]
+        let output = Pipe()
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        do { try process.run() } catch { return nil }
+        let timeout = DispatchWorkItem { if process.isRunning { process.terminate() } }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 4, execute: timeout)
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        timeout.cancel()
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              json["artwork"] as? Bool == true,
+              let title = json["title"] as? String else { return nil }
+        return (title, json["artist"] as? String ?? "")
+    }
+
     private nonisolated static func install(_ tmp: URL, to url: URL) -> ArtworkResult {
         let fm = FileManager.default
         let dir = url.deletingLastPathComponent()
@@ -853,11 +1002,14 @@ class MusicPoller: NSObject {
               let obj = try? JSONSerialization.jsonObject(with: json) as? [String: Any],
               let results = obj["results"] as? [[String: Any]] else { return nil }
 
-        // Keep only results by the right artist — iTunes happily ranks a different artist's
-        // same-titled song first otherwise. Then, since we want the *album* cover, prefer a
-        // result from the album that's playing; fall back to the first artist match.
-        let byArtist = results.filter { artistMatches($0["artistName"] as? String, artist) }
-        let chosen = byArtist.first(where: { textMatches($0["collectionName"] as? String, album) }) ?? byArtist.first
+        // Only a result by the right artist AND from the album that's playing. Settling for any
+        // song by the artist put up a different record's cover: for "PRIMERA MUSA" by Omar
+        // Courtz the catalog answered with singles he only features on — and once a cover is
+        // in, the hunt for the right one stops. No match means nothing from here; the previous
+        // cover stays until Music hands over its own.
+        let chosen = results.first {
+            artistMatches($0["artistName"] as? String, artist) && textMatches($0["collectionName"] as? String, album)
+        }
         guard let art100 = chosen?["artworkUrl100"] as? String else { return nil }
 
         // Request a larger version than the default 100×100 thumbnail.
@@ -872,11 +1024,15 @@ class MusicPoller: NSObject {
     }
 
     /// Lenient comparison: diacritic- and case-insensitive, matching when either string
-    /// contains the other — so "Mora" matches "Mora & Friends" but not "Someone Else".
+    /// contains the other — so "Mora" matches "Mora & Friends" but not "Someone Else". Only
+    /// letters and digits count, so a stylised "⁠P o l v o s" (spaced, with an invisible
+    /// word-joiner in front) matches "Polvos".
     private static nonisolated func textMatches(_ candidate: String?, _ wanted: String) -> Bool {
         guard let candidate else { return false }
         func norm(_ s: String) -> String {
-            s.folding(options: .diacriticInsensitive, locale: nil).lowercased().trimmingCharacters(in: .whitespaces)
+            String(String.UnicodeScalarView(
+                s.folding(options: .diacriticInsensitive, locale: nil).lowercased()
+                    .unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) }))
         }
         let a = norm(candidate), b = norm(wanted)
         guard !a.isEmpty, !b.isEmpty else { return false }
