@@ -16,6 +16,7 @@ final class NowPlayingSaverView: ScreenSaverView {
     private let backdrop = SaverBackdropView()
 
     private var cardHost: NSView?
+    private nonisolated(unsafe) var stopObserver: NSObjectProtocol?
 
     private let isThumbnail: Bool
 
@@ -40,7 +41,7 @@ final class NowPlayingSaverView: ScreenSaverView {
 
         // The host often never calls stopAnimation() and keeps old instances alive, so also
         // stop on the system's own "saver is going away" notice.
-        DistributedNotificationCenter.default().addObserver(
+        stopObserver = DistributedNotificationCenter.default().addObserver(
             forName: Notification.Name("com.apple.screensaver.willstop"), object: nil, queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated {
@@ -48,6 +49,12 @@ final class NowPlayingSaverView: ScreenSaverView {
                 self?.wall.setRunning(false)
                 self?.backdrop.setRunning(false)
             }
+        }
+    }
+
+    deinit {
+        if let stopObserver {
+            DistributedNotificationCenter.default().removeObserver(stopObserver)
         }
     }
 

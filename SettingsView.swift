@@ -417,6 +417,7 @@ struct SettingsView: View {
     private func saveIdleMinutes() {
         SettingsView.store.set(idleMinutes, forKey: MusicPoller.idleMinutesKey)
         NotificationCenter.default.post(name: ScreenSaverBridge.saverSettingsDidChange, object: nil)
+        WidgetCenter.shared.reloadAllTimelines()
     }
 
     private func saveSaverMotion() {

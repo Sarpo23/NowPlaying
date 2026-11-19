@@ -26,6 +26,12 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
 
+    /// Launching the app from Finder or Spotlight while it's already running opens Settings.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        openSettings()
+        return true
+    }
+
     func openSettings() {
         if settingsWindow == nil {
             // Each tab is as tall as its rows, and the view reports that height so the window

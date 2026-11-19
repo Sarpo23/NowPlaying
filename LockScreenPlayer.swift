@@ -170,14 +170,14 @@ final class LockScreenPlayer {
             updateVisibility()
             return
         }
-        let titleChanged = info.title != model.title || info.artist != model.artist
+        let trackChanged = info.title != model.title || info.artist != model.artist || info.album != model.album
         model.title     = info.title
         model.artist    = info.artist
         model.album     = info.album
         model.isPlaying = info.isPlaying
         model.source    = info.source
         loadArtworkIfChanged()
-        if titleChanged {
+        if trackChanged {
             model.isFavorite = nil
             model.position = 0
             model.positionDate = Date()
@@ -366,6 +366,7 @@ final class LockScreenPlayer {
 @MainActor
 private final class LockScreenWallpaper {
     private static let originalsKey = "lockScreenWallpaperOriginals"
+    private static let originalOptionsKey = "lockScreenWallpaperOriginalOptions"
     private static let fillOptions: [NSWorkspace.DesktopImageOptionKey: Any] = [
         .imageScaling: NSImageScaling.scaleProportionallyUpOrDown.rawValue,
         .allowClipping: true,
@@ -430,24 +431,31 @@ private final class LockScreenWallpaper {
         shownStamp = nil
         guard var originals = UserDefaults.standard.dictionary(forKey: Self.originalsKey) as? [String: String]
         else { return }
-        let fallback = originals.values.sorted().first
+        var originalOptions = UserDefaults.standard.dictionary(forKey: Self.originalOptionsKey) as? [String: [String: Any]] ?? [:]
+        let fallbackKey = originals.keys.sorted().first
+        let fallbackPath = fallbackKey.flatMap { originals[$0] }
+        let fallbackOptions = fallbackKey.flatMap { originalOptions[$0] }
         for screen in NSScreen.screens {
             let key = Self.key(for: screen)
             let showsCover = NSWorkspace.shared.desktopImageURL(for: screen)?.path.hasPrefix(folder.path) ?? false
             // A display without a saved picture (plugged in while locked) only gets one if it's
             // showing a cover, so it never ends up pointing at a deleted file.
-            guard let path = originals[key] ?? (showsCover ? fallback : nil) else { continue }
-            let options = NSWorkspace.shared.desktopImageOptions(for: screen) ?? Self.fillOptions
+            guard let path = originals[key] ?? (showsCover ? fallbackPath : nil) else { continue }
+            let savedOptions = originals[key] != nil ? originalOptions[key] : fallbackOptions
+            let options = Self.decodeOptions(savedOptions)
             try? NSWorkspace.shared.setDesktopImageURL(URL(fileURLWithPath: path), for: screen, options: options)
             originals[key] = nil
+            originalOptions[key] = nil
         }
         // Displays that are off or unplugged right now keep their entry (and the cover they
         // still point at) until they come back.
         if originals.isEmpty {
             UserDefaults.standard.removeObject(forKey: Self.originalsKey)
+            UserDefaults.standard.removeObject(forKey: Self.originalOptionsKey)
             removeRenderedCovers(except: nil)
         } else {
             UserDefaults.standard.set(originals, forKey: Self.originalsKey)
+            UserDefaults.standard.set(originalOptions, forKey: Self.originalOptionsKey)
         }
         lockLog.notice("desktop picture restored (\(originals.count, privacy: .public) display(s) pending)")
     }
@@ -455,12 +463,52 @@ private final class LockScreenWallpaper {
     private func saveOriginalsIfNeeded() {
         // Merged into what's saved: a display still pending from an earlier lock keeps its entry.
         var originals = UserDefaults.standard.dictionary(forKey: Self.originalsKey) as? [String: String] ?? [:]
-        for screen in NSScreen.screens where originals[Self.key(for: screen)] == nil {
-            guard let url = NSWorkspace.shared.desktopImageURL(for: screen),
+        var originalOptions = UserDefaults.standard.dictionary(forKey: Self.originalOptionsKey) as? [String: [String: Any]] ?? [:]
+        for screen in NSScreen.screens {
+            let key = Self.key(for: screen)
+            guard originals[key] == nil,
+                  let url = NSWorkspace.shared.desktopImageURL(for: screen),
                   !url.path.hasPrefix(folder.path) else { continue }
-            originals[Self.key(for: screen)] = url.path
+            originals[key] = url.path
+            if let opts = NSWorkspace.shared.desktopImageOptions(for: screen) {
+                originalOptions[key] = Self.encodeOptions(opts)
+            }
         }
         UserDefaults.standard.set(originals, forKey: Self.originalsKey)
+        UserDefaults.standard.set(originalOptions, forKey: Self.originalOptionsKey)
+    }
+
+    private static func encodeOptions(_ options: [NSWorkspace.DesktopImageOptionKey: Any]) -> [String: Any] {
+        var out: [String: Any] = [:]
+        if let scaling = options[.imageScaling] as? Int {
+            out["imageScaling"] = scaling
+        } else if let scaling = (options[.imageScaling] as? NSNumber)?.intValue {
+            out["imageScaling"] = scaling
+        }
+        if let clipping = options[.allowClipping] as? Bool {
+            out["allowClipping"] = clipping
+        }
+        if let color = options[.fillColor] as? NSColor,
+           let data = try? NSKeyedArchiver.archivedData(withRootObject: color, requiringSecureCoding: true) {
+            out["fillColor"] = data
+        }
+        return out
+    }
+
+    private static func decodeOptions(_ dict: [String: Any]?) -> [NSWorkspace.DesktopImageOptionKey: Any] {
+        guard let dict else { return fillOptions }
+        var out: [NSWorkspace.DesktopImageOptionKey: Any] = [:]
+        if let scaling = dict["imageScaling"] as? Int {
+            out[.imageScaling] = scaling
+        }
+        if let clipping = dict["allowClipping"] as? Bool {
+            out[.allowClipping] = clipping
+        }
+        if let data = dict["fillColor"] as? Data,
+           let color = try? NSKeyedUnarchiver.unarchivedObject(ofClass: NSColor.self, from: data) {
+            out[.fillColor] = color
+        }
+        return out.isEmpty ? fillOptions : out
     }
 
     private func removeRenderedCovers(except keep: URL?) {

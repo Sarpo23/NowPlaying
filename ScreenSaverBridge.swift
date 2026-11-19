@@ -140,8 +140,8 @@ final class ScreenSaverBridge {
             for (name, track) in wanted {
                 let dest = Self.historyFolder.appendingPathComponent(name)
                 guard !fm.fileExists(atPath: dest.path),
-                      let data = MusicPoller.playlistAlbumArtwork(playlist: playlist, album: track.album,
-                                                                  artist: track.artist, scratch: scratch),
+                      let data = await MusicPoller.playlistAlbumArtwork(playlist: playlist, album: track.album,
+                                                                        artist: track.artist, scratch: scratch),
                       Self.storeThumbnail(of: data, at: dest) else { continue }
                 added += 1
             }
@@ -209,7 +209,10 @@ final class ScreenSaverBridge {
               let stamp = try? source.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
               stamp != coverStamp else { return }
         let name = "cover-\(Int(stamp.timeIntervalSince1970 * 1000)).jpg"
-        guard (try? fm.copyItem(at: source, to: Self.folder.appendingPathComponent(name))) != nil else { return }
+        let dest = Self.folder.appendingPathComponent(name)
+        if !fm.fileExists(atPath: dest.path) {
+            guard (try? fm.copyItem(at: source, to: dest)) != nil else { return }
+        }
         coverStamp = stamp
         coverName = name
         // Safe to drop the old ones now: the saver keeps whatever cover it already loaded.
@@ -224,7 +227,7 @@ final class ScreenSaverBridge {
     /// Replaying an album bumps it to newest; beyond `maxPlayedCovers` the oldest are dropped.
     private func recordPlayedCover() {
         guard let info = poller.current, info.isPlaying, !info.album.isEmpty,
-              poller.lastArtTitle == info.title, let art = poller.artworkURL else { return }
+              poller.lastArtTrack == info.key, let art = poller.artworkURL else { return }
         let name = Self.coverFileName(album: info.album, artist: info.artist)
         guard name != lastPlayedCover else { return }
         lastPlayedCover = name
