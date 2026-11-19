@@ -1,4 +1,5 @@
 import AppKit
+import CoreGraphics
 import ImageIO
 import WidgetKit
 import os.log
@@ -61,6 +62,7 @@ class MusicPoller: NSObject {
     /// the widget showing a song from before shutdown.
     private var didSyncOnce = false
     private(set) var lastArtTrack: TrackKey?  // track the current artwork.jpg belongs to
+    private var lastArtURL: String?           // Spotify cover URL currently on disk
     private var artChaseTrack: TrackKey?      // track the artwork attempts below belong to
     private var artAttempts = 0
     private var nextArtAttempt = Date.distantPast
@@ -362,12 +364,33 @@ class MusicPoller: NSObject {
                          source: info.source, artworkURLString: info.artworkURLString)
     }
 
+    private nonisolated enum ArtworkResult: Sendable {
+        /// A visually different cover was installed; reload the widget, lock screen and saver.
+        case updated
+        /// The track's cover matches what's already on disk (e.g. another song in the same
+        /// album); files were left untouched so no cover transition or wallpaper redraw fires.
+        case unchanged
+        /// No usable cover could be obtained yet; retry with backoff.
+        case failed
+    }
+
     /// Re-acquires the cover whenever the one on disk doesn't belong to the current track yet.
     /// We never delete the previous artwork, so the widget never flashes to the plain gradient
-    /// while waiting, and we reload again once a new cover lands. Attempts per track are
-    /// capped (see `artworkRetryDelays`), each a single lookup at a time.
+    /// while waiting, and we reload again only when a genuinely different cover lands. Attempts
+    /// per track are capped (see `artworkRetryDelays`), each a single lookup at a time.
     private func chaseArtwork(for info: TrackInfo) {
         guard info.key != lastArtTrack, let url = artworkURL else { return }
+        // Fast path for Spotify: consecutive tracks on the same album share the same cover URL,
+        // so skip downloading and leave the files untouched (no redundant transition).
+        if info.source == .spotify,
+           let remote = info.artworkURLString, remote == lastArtURL,
+           FileManager.default.fileExists(atPath: url.path),
+           largeArtworkURL.map({ FileManager.default.fileExists(atPath: $0.path) }) == true {
+            artRetryTask?.cancel()
+            artChaseTrack = info.key
+            lastArtTrack = info.key
+            return
+        }
         if info.key != artChaseTrack {
             // New track: fresh retry budget.
             artChaseTrack  = info.key
@@ -380,25 +403,32 @@ class MusicPoller: NSObject {
         artAttempts += 1
 
         Task {
-            let artSaved = await Task.detached(priority: .userInitiated) {
+            let result = await Task.detached(priority: .userInitiated) {
                 await MusicPoller.acquireArtwork(info, to: url)
             }.value
             self.isFetchingArt = false
             guard info.key == self.artChaseTrack else { return }  // track moved on meanwhile
-            if artSaved {
+            switch result {
+            case .updated:
                 self.lastArtTrack = info.key
+                self.lastArtURL = info.artworkURLString
                 WidgetCenter.shared.reloadAllTimelines()
                 self.updateHandlers.forEach { $0(self.current) }
-            } else if self.artAttempts <= Self.artworkRetryDelays.count {
-                let delay = Self.artworkRetryDelays[self.artAttempts - 1]
-                self.nextArtAttempt = Date().addingTimeInterval(delay)
-                self.artRetryTask = Task { [weak self] in
-                    try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
-                    guard !Task.isCancelled else { return }
-                    self?.poll()
+            case .unchanged:
+                self.lastArtTrack = info.key
+                self.lastArtURL = info.artworkURLString
+            case .failed:
+                if self.artAttempts <= Self.artworkRetryDelays.count {
+                    let delay = Self.artworkRetryDelays[self.artAttempts - 1]
+                    self.nextArtAttempt = Date().addingTimeInterval(delay)
+                    self.artRetryTask = Task { [weak self] in
+                        try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+                        guard !Task.isCancelled else { return }
+                        self?.poll()
+                    }
+                } else {
+                    self.nextArtAttempt = .distantFuture  // out of retries for this track
                 }
-            } else {
-                self.nextArtAttempt = .distantFuture  // out of retries for this track
             }
         }
     }
@@ -586,10 +616,10 @@ class MusicPoller: NSObject {
 
     /// Tries to get a real cover for the track: first the local Apple Music artwork
     /// (retried briefly to absorb album-start load delay), and if that's missing or just a
-    /// placeholder, the public iTunes catalog. Returns true only when a real cover was
-    /// installed; otherwise the previous file is left untouched, so the widget keeps showing
-    /// the last cover instead of falling back to the blank background.
-    private static nonisolated func acquireArtwork(_ info: TrackInfo, to url: URL) async -> Bool {
+    /// placeholder, the public iTunes catalog. Leaves existing files untouched if the new cover
+    /// is visually identical to the current one (so changing tracks within an album doesn't
+    /// replay the blur transition), or if no usable cover was found.
+    private static nonisolated func acquireArtwork(_ info: TrackInfo, to url: URL) async -> ArtworkResult {
         let title = info.title, artist = info.artist, album = info.album
         let tmp = url.deletingLastPathComponent().appendingPathComponent("artwork_tmp.jpg")
         defer { try? FileManager.default.removeItem(at: tmp) }
@@ -600,9 +630,12 @@ class MusicPoller: NSObject {
             for attempt in 0..<localArtworkRetries {
                 // Only trust the write if the artwork still belongs to the track we were asked
                 // about — guards against the current track advancing mid-poll.
-                if writeLocalArtwork(to: tmp) == info.key, isUsableArtwork(at: tmp), install(tmp, to: url) {
-                    artLog.debug("local artwork ok for \(title, privacy: .public) (attempt \(attempt))")
-                    return true
+                if writeLocalArtwork(to: tmp) == info.key, isUsableArtwork(at: tmp) {
+                    let result = install(tmp, to: url)
+                    if result != .failed {
+                        artLog.debug("local artwork ok for \(title, privacy: .public) (attempt \(attempt))")
+                        return result
+                    }
                 }
                 try? FileManager.default.removeItem(at: tmp)
                 if attempt < localArtworkRetries - 1 {
@@ -615,9 +648,12 @@ class MusicPoller: NSObject {
             //    needed. (Apple Music has no equivalent, hence the local-bytes path above.)
             if let s = info.artworkURLString, let remote = URL(string: s),
                let data = await download(remote),
-               (try? data.write(to: tmp)) != nil, isUsableArtwork(at: tmp), install(tmp, to: url) {
-                artLog.debug("spotify artwork ok for \(title, privacy: .public)")
-                return true
+               (try? data.write(to: tmp)) != nil, isUsableArtwork(at: tmp) {
+                let result = install(tmp, to: url)
+                if result != .failed {
+                    artLog.debug("spotify artwork ok for \(title, privacy: .public)")
+                    return result
+                }
             }
             try? FileManager.default.removeItem(at: tmp)
         }
@@ -626,13 +662,16 @@ class MusicPoller: NSObject {
         //    lookup is what rescues the first track of a freshly started album: every track
         //    shares the same cover, so it matches even when the song title alone doesn't.
         if let data = await fetchITunesArtwork(title: title, artist: artist, album: album),
-           (try? data.write(to: tmp)) != nil, isUsableArtwork(at: tmp), install(tmp, to: url) {
-            artLog.debug("iTunes artwork ok for \(title, privacy: .public)")
-            return true
+           (try? data.write(to: tmp)) != nil, isUsableArtwork(at: tmp) {
+            let result = install(tmp, to: url)
+            if result != .failed {
+                artLog.debug("iTunes artwork ok for \(title, privacy: .public)")
+                return result
+            }
         }
 
         artLog.notice("no artwork found for \(title, privacy: .public) by \(artist, privacy: .public) — keeping previous cover")
-        return false
+        return .failed
     }
 
     /// True if the file at `url` is a real, decodable image of a sensible size. Guards
@@ -652,35 +691,95 @@ class MusicPoller: NSObject {
     private nonisolated static let maxArtworkEdge = 800
     private nonisolated static let maxLargeArtworkEdge = 2400
 
-    /// Re-encodes the image at `url` in place as a JPEG no larger than `maxEdge` per side.
+    /// Re-encodes `sourceURL` to `destURL` as a JPEG no larger than `maxEdge` per side.
     /// Uses ImageIO's thumbnailing, which decodes directly at the target size (fast, low
-    /// memory) and applies EXIF rotation. Leaves the file untouched on any failure.
-    private nonisolated static func shrinkInPlace(_ url: URL, maxEdge: Int) {
+    /// memory) and applies EXIF rotation. Falls back to copying `sourceURL` on failure.
+    private nonisolated static func writeShrunk(from sourceURL: URL, to destURL: URL, maxEdge: Int) -> Bool {
         let opts: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceThumbnailMaxPixelSize: maxEdge,
             kCGImageSourceCreateThumbnailWithTransform: true,
         ]
-        guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
-              let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary),
-              let jpeg = NSBitmapImageRep(cgImage: cg)
-                  .representation(using: .jpeg, properties: [.compressionFactor: 0.85])
-        else { return }
-        try? jpeg.write(to: url)
+        if let src = CGImageSourceCreateWithURL(sourceURL as CFURL, nil),
+           let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary),
+           let jpeg = NSBitmapImageRep(cgImage: cg)
+               .representation(using: .jpeg, properties: [.compressionFactor: 0.85]),
+           (try? jpeg.write(to: destURL)) != nil {
+            return true
+        }
+        try? FileManager.default.removeItem(at: destURL)
+        return (try? FileManager.default.copyItem(at: sourceURL, to: destURL)) != nil
     }
 
-    /// Atomically swaps the freshly written `tmp` file in as the live artwork. The previous
-    /// cover is only replaced once a valid new one exists and never removed beforehand, so
-    /// the widget never momentarily loses its background.
-    private nonisolated static func install(_ tmp: URL, to url: URL) -> Bool {
+    /// Decodes `url` into a tiny 16×16 sRGB bitmap for fast visual equality checks.
+    private nonisolated static func thumbnailRGBA(at url: URL) -> [UInt8]? {
+        let side = 16
+        let opts: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceThumbnailMaxPixelSize: side,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+        ]
+        guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary),
+              let space = CGColorSpace(name: CGColorSpace.sRGB)
+        else { return nil }
+        var rgba = [UInt8](repeating: 0, count: side * side * 4)
+        guard let ctx = CGContext(data: &rgba, width: side, height: side, bitsPerComponent: 8,
+                                  bytesPerRow: side * 4, space: space,
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        else { return nil }
+        ctx.interpolationQuality = .medium
+        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: side, height: side))
+        return rgba
+    }
+
+    /// True if `a` and `b` represent the same cover — either byte-for-byte identical or
+    /// visually matching at 16×16 (catches the same album cover even when re-encoded at
+    /// different sizes or JPEG quality, e.g. local Apple Music vs. iTunes catalog).
+    private nonisolated static func isSameImage(_ a: URL, _ b: URL) -> Bool {
+        guard let dataA = try? Data(contentsOf: a),
+              let dataB = try? Data(contentsOf: b) else { return false }
+        if dataA == dataB { return true }
+        guard let pxA = thumbnailRGBA(at: a), let pxB = thumbnailRGBA(at: b), pxA.count == pxB.count else {
+            return false
+        }
+        var totalDiff = 0
+        var maxDiff = 0
+        var channels = 0
+        for i in stride(from: 0, to: pxA.count, by: 4) {
+            for c in 0..<3 {
+                let d = abs(Int(pxA[i + c]) - Int(pxB[i + c]))
+                totalDiff += d
+                if d > maxDiff { maxDiff = d }
+                channels += 1
+            }
+        }
+        let meanDiff = Double(totalDiff) / Double(max(channels, 1))
+        return meanDiff < 3.0 && maxDiff < 25
+    }
+
+    /// Atomically swaps the freshly written `tmp` file in as the live artwork, skipping the
+    /// write altogether when the new cover is identical to what's already on disk.
+    private nonisolated static func install(_ tmp: URL, to url: URL) -> ArtworkResult {
         let fm = FileManager.default
+        let dir = url.deletingLastPathComponent()
+        let large = largeArtworkURL(next: url)
+        let smallTmp = dir.appendingPathComponent("artwork_small_tmp.jpg")
+        defer { try? fm.removeItem(at: smallTmp) }
+
+        guard writeShrunk(from: tmp, to: smallTmp, maxEdge: maxArtworkEdge) else { return .failed }
+
+        // If the cover on disk is already this exact image, leave both files untouched so the
+        // lock screen, screen saver and widget don't replay cover transitions for the same album.
+        if fm.fileExists(atPath: large.path), isSameImage(smallTmp, url) {
+            return .unchanged
+        }
+
         // The large copy goes in first, so it's ready by the time the update for the new
         // cover goes out.
-        let large = largeArtworkURL(next: url)
-        let largeTmp = url.deletingLastPathComponent().appendingPathComponent("artwork_large_tmp.jpg")
+        let largeTmp = dir.appendingPathComponent("artwork_large_tmp.jpg")
         try? fm.removeItem(at: largeTmp)
-        if (try? fm.copyItem(at: tmp, to: largeTmp)) != nil {
-            shrinkInPlace(largeTmp, maxEdge: maxLargeArtworkEdge)
+        if writeShrunk(from: tmp, to: largeTmp, maxEdge: maxLargeArtworkEdge) {
             if fm.fileExists(atPath: large.path) {
                 _ = try? fm.replaceItemAt(large, withItemAt: largeTmp)
             } else {
@@ -688,17 +787,16 @@ class MusicPoller: NSObject {
             }
         }
 
-        shrinkInPlace(tmp, maxEdge: maxArtworkEdge)
         do {
             if fm.fileExists(atPath: url.path) {
-                _ = try fm.replaceItemAt(url, withItemAt: tmp)
+                _ = try fm.replaceItemAt(url, withItemAt: smallTmp)
             } else {
-                try fm.moveItem(at: tmp, to: url)
+                try fm.moveItem(at: smallTmp, to: url)
             }
-            return true
+            return .updated
         } catch {
             artLog.error("artwork install failed: \(error.localizedDescription, privacy: .public)")
-            return false
+            return .failed
         }
     }
 
