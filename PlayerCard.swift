@@ -590,27 +590,29 @@ private struct ProgressRow: View {
     let model: LockScreenModel
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1, paused: !model.isPlaying || !model.isShown)) { context in
-            let elapsed = model.elapsed(at: context.date)
-            let fraction = model.duration > 0 ? min(elapsed / model.duration, 1) : 0
-            HStack(spacing: 7) {
+        HStack(spacing: 7) {
+            TimelineView(.animation(minimumInterval: 1, paused: !model.isPlaying || !model.isShown)) { context in
+                let elapsed = model.elapsed(at: context.date)
                 Text(Self.format(elapsed))
                     .frame(width: 32, alignment: .leading)
-                GeometryReader { geo in
-                    ZStack(alignment: .leading) {
-                        Capsule().fill(.white.opacity(0.22))
-                        Capsule().fill(.white.opacity(0.9))
-                            .frame(width: max(geo.size.width * fraction, 3))
-                    }
-                }
-                .frame(height: 3)
+            }
+            SmoothProgressBar(
+                position: model.position,
+                duration: model.duration,
+                positionDate: model.positionDate,
+                isPlaying: model.isPlaying,
+                isShown: model.isShown
+            )
+            .frame(height: 3)
+            TimelineView(.animation(minimumInterval: 1, paused: !model.isPlaying || !model.isShown)) { context in
+                let elapsed = model.elapsed(at: context.date)
                 Text(model.duration > 0 ? "-" + Self.format(model.duration - elapsed) : "")
                     .frame(width: 36, alignment: .trailing)
             }
-            .font(.system(size: 10, weight: .semibold, design: .rounded))
-            .monospacedDigit()
-            .foregroundStyle(.white.opacity(0.55))
         }
+        .font(.system(size: 10, weight: .semibold, design: .rounded))
+        .monospacedDigit()
+        .foregroundStyle(.white.opacity(0.55))
     }
 
     private static func format(_ seconds: Double) -> String {
@@ -618,6 +620,111 @@ private struct ProgressRow: View {
         return s >= 3600
             ? String(format: "%d:%02d:%02d", s / 3600, s / 60 % 60, s % 60)
             : String(format: "%d:%02d", s / 60, s % 60)
+    }
+}
+
+/// Drives the progress fill with a single linear Core Animation transform so the bar glides
+/// uniformly instead of stepping once per second, without SwiftUI per-frame layout work.
+private struct SmoothProgressBar: NSViewRepresentable {
+    let position: Double
+    let duration: Double
+    let positionDate: Date
+    let isPlaying: Bool
+    let isShown: Bool
+
+    func makeNSView(context: Context) -> SmoothProgressBarView { SmoothProgressBarView() }
+
+    func updateNSView(_ view: SmoothProgressBarView, context: Context) {
+        view.update(position: position, duration: duration, positionDate: positionDate,
+                    isPlaying: isPlaying, isShown: isShown)
+    }
+}
+
+final class SmoothProgressBarView: NSView {
+    private let trackLayer = CALayer()
+    private let fillLayer = CALayer()
+
+    private var position: Double = 0
+    private var duration: Double = 0
+    private var positionDate = Date()
+    private var isPlaying = false
+    private var isShown = false
+    private var lastWidth: CGFloat = 0
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        trackLayer.backgroundColor = NSColor.white.withAlphaComponent(0.22).cgColor
+        trackLayer.masksToBounds = true
+        fillLayer.backgroundColor = NSColor.white.withAlphaComponent(0.9).cgColor
+        trackLayer.addSublayer(fillLayer)
+        layer?.addSublayer(trackLayer)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    override func layout() {
+        super.layout()
+        guard bounds.width > 0, bounds.height > 0 else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        let radius = bounds.height / 2
+        trackLayer.frame = bounds
+        trackLayer.cornerRadius = radius
+        fillLayer.bounds = bounds
+        fillLayer.position = CGPoint(x: bounds.width / 2, y: bounds.height / 2)
+        fillLayer.cornerRadius = radius
+        CATransaction.commit()
+        if bounds.width != lastWidth {
+            lastWidth = bounds.width
+            applyAnimation()
+        }
+    }
+
+    func update(position: Double, duration: Double, positionDate: Date, isPlaying: Bool, isShown: Bool) {
+        guard position != self.position || duration != self.duration ||
+              positionDate != self.positionDate || isPlaying != self.isPlaying || isShown != self.isShown
+        else { return }
+        self.position = position
+        self.duration = duration
+        self.positionDate = positionDate
+        self.isPlaying = isPlaying
+        self.isShown = isShown
+        applyAnimation()
+    }
+
+    private func applyAnimation() {
+        let width = bounds.width
+        guard width > 0 else { return }
+
+        let now = Date()
+        let elapsed: Double
+        if isPlaying {
+            elapsed = min(max(position, 0) + max(now.timeIntervalSince(positionDate), 0), max(duration, 0))
+        } else {
+            elapsed = max(position, 0)
+        }
+        let fraction = duration > 0 ? min(elapsed / duration, 1) : 0
+        let startX = -(width - max(width * fraction, 3))
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        fillLayer.removeAnimation(forKey: "progress")
+        fillLayer.transform = CATransform3DMakeTranslation(startX, 0, 0)
+        CATransaction.commit()
+
+        let remaining = duration - elapsed
+        guard isPlaying, isShown, duration > 0, remaining > 0.05, startX < 0 else { return }
+
+        let glide = CABasicAnimation(keyPath: "transform.translation.x")
+        glide.fromValue = startX
+        glide.toValue = 0
+        glide.duration = remaining
+        glide.timingFunction = CAMediaTimingFunction(name: .linear)
+        glide.preferredFrameRateRange = CAFrameRateRange(minimum: 15, maximum: 24, preferred: 20)
+        glide.fillMode = .forwards
+        glide.isRemovedOnCompletion = false
+        fillLayer.add(glide, forKey: "progress")
     }
 }
 
