@@ -641,6 +641,8 @@ private struct SmoothProgressBar: NSViewRepresentable {
 }
 
 final class SmoothProgressBarView: NSView {
+    private static let updatesPerSecond: Double = 6
+
     private let trackLayer = CALayer()
     private let fillLayer = CALayer()
 
@@ -650,6 +652,7 @@ final class SmoothProgressBarView: NSView {
     private var isPlaying = false
     private var isShown = false
     private var lastWidth: CGFloat = 0
+    private nonisolated(unsafe) var ticker: Timer?
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -662,6 +665,10 @@ final class SmoothProgressBarView: NSView {
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    deinit {
+        ticker?.invalidate()
+    }
 
     override func layout() {
         super.layout()
@@ -677,7 +684,7 @@ final class SmoothProgressBarView: NSView {
         CATransaction.commit()
         if bounds.width != lastWidth {
             lastWidth = bounds.width
-            applyAnimation()
+            placeFill()
         }
     }
 
@@ -690,10 +697,27 @@ final class SmoothProgressBarView: NSView {
         self.positionDate = positionDate
         self.isPlaying = isPlaying
         self.isShown = isShown
-        applyAnimation()
+        placeFill()
+        updateTicking()
     }
 
-    private func applyAnimation() {
+    private func updateTicking() {
+        let shouldTick = isPlaying && isShown && duration > 0
+        if shouldTick {
+            guard ticker == nil else { return }
+            let timer = Timer(timeInterval: 1 / Self.updatesPerSecond, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated { self?.placeFill() }
+            }
+            timer.tolerance = 0.2 / Self.updatesPerSecond
+            RunLoop.main.add(timer, forMode: .common)
+            ticker = timer
+        } else {
+            ticker?.invalidate()
+            ticker = nil
+        }
+    }
+
+    private func placeFill() {
         let width = bounds.width
         guard width > 0 else { return }
 
@@ -705,26 +729,17 @@ final class SmoothProgressBarView: NSView {
             elapsed = max(position, 0)
         }
         let fraction = duration > 0 ? min(elapsed / duration, 1) : 0
-        let startX = -(width - max(width * fraction, 3))
+        let x = -(width - max(width * fraction, 3))
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        fillLayer.removeAnimation(forKey: "progress")
-        fillLayer.transform = CATransform3DMakeTranslation(startX, 0, 0)
+        fillLayer.transform = CATransform3DMakeTranslation(x, 0, 0)
         CATransaction.commit()
 
-        let remaining = duration - elapsed
-        guard isPlaying, isShown, duration > 0, remaining > 0.05, startX < 0 else { return }
-
-        let glide = CABasicAnimation(keyPath: "transform.translation.x")
-        glide.fromValue = startX
-        glide.toValue = 0
-        glide.duration = remaining
-        glide.timingFunction = CAMediaTimingFunction(name: .linear)
-        glide.preferredFrameRateRange = CAFrameRateRange(minimum: 15, maximum: 24, preferred: 20)
-        glide.fillMode = .forwards
-        glide.isRemovedOnCompletion = false
-        fillLayer.add(glide, forKey: "progress")
+        if duration > 0, elapsed >= duration {
+            ticker?.invalidate()
+            ticker = nil
+        }
     }
 }
 
