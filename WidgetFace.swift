@@ -1,4 +1,5 @@
 import SwiftUI
+import os
 
 // The faces of the desktop widget, one per size — world clocks, and the song with its buttons
 // while there is one. Compiled into both the widget extension, which draws them on the
@@ -16,6 +17,10 @@ struct WidgetFaceModel {
     /// The album cover again, sharp, for the large face, which shows it as a picture.
     var cover: NSImage?
     var customBackground: NSImage?
+    /// Pre-baked (cropped, blurred, darkened, saturated) backdrop image for the widget
+    /// extension, avoiding live SwiftUI `.blur` evaluation across all 30 timeline entries.
+    /// Nil in SettingsView so sliders stay interactive in real time.
+    var bakedBackdrop: NSImage? = nil
     var backgroundBlur: Double
     var backgroundPosX: Double   // 0 = left, 0.5 = center, 1 = right
     var backgroundPosY: Double   // 0 = top,  0.5 = center, 1 = bottom
@@ -317,12 +322,23 @@ struct WidgetClock: View {
         }
     }
 
+    private static let formatterCache = OSAllocatedUnfairLock<[String: DateFormatter]>(initialState: [:])
+
     static func time(_ format: String, zone: String, at date: Date) -> String {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "en_US_POSIX")   // "AM"/"PM" whatever the Mac's language
-        f.dateFormat = format
-        f.timeZone = TimeZone(identifier: zone)
-        return f.string(from: date)
+        let key = "\(format)|\(zone)"
+        return formatterCache.withLock { cache in
+            let f: DateFormatter
+            if let existing = cache[key] {
+                f = existing
+            } else {
+                f = DateFormatter()
+                f.locale = Locale(identifier: "en_US_POSIX")   // "AM"/"PM" whatever the Mac's language
+                f.dateFormat = format
+                f.timeZone = TimeZone(identifier: zone)
+                cache[key] = f
+            }
+            return f.string(from: date)
+        }
     }
 
     /// True when it's daytime (07:00–18:59) in the given zone.
@@ -371,7 +387,11 @@ struct WidgetFaceBackdrop: View {
     let model: WidgetFaceModel
 
     var body: some View {
-        if let bg = model.customBackground {
+        if let baked = model.bakedBackdrop {
+            Image(nsImage: baked)
+                .resizable()
+                .scaledToFill()
+        } else if let bg = model.customBackground {
             PositionedImage(image: bg, posX: model.backgroundPosX, posY: model.backgroundPosY)
                 .blur(radius: model.backgroundBlur)
                 .brightness(-0.38)

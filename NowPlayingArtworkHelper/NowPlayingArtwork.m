@@ -31,17 +31,20 @@ void nowplaying_artwork_get(void *interpreter, void *cv) {
                 if ([title isKindOfClass:NSString.class]) out[@"title"] = title;
                 if ([artist isKindOfClass:NSString.class]) out[@"artist"] = artist;
                 NSString *path = NSProcessInfo.processInfo.environment[@"NOWPLAYING_ARTWORK_OUT"];
+                NSUInteger artworkBytes = [artwork isKindOfClass:NSData.class] ? artwork.length : 0;
                 BOOL wrote = NO;
-                if ([artwork isKindOfClass:NSData.class] && artwork.length > 0 && path.length > 0) {
-                    wrote = [artwork writeToFile:path atomically:YES];
+                if (artworkBytes > 0 && path.length > 0) {
+                    wrote = [artwork writeToFile:path atomically:NO];
                 }
                 out[@"artwork"] = @(wrote);
-                out[@"artworkBytes"] = @(artwork.length);
+                out[@"artworkBytes"] = @(artworkBytes);
             }
         }
         NSData *json = [NSJSONSerialization dataWithJSONObject:out options:0 error:nil];
-        fwrite(json.bytes, 1, json.length, stdout);
-        fputc('\n', stdout);
-        fflush(stdout);
+        if (json) {
+            fwrite(json.bytes, 1, json.length, stdout);
+            fputc('\n', stdout);
+            fflush(stdout);
+        }
     }
 }

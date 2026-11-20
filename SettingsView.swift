@@ -55,7 +55,7 @@ private let cityOptions: [CityOption] = [
 
 struct SettingsView: View {
     private static let groupID = WidgetFaceModel.groupID
-    private static let store = UserDefaults(suiteName: groupID)!
+    private static let store = UserDefaults(suiteName: groupID) ?? .standard
 
     private static func containerFile(_ name: String) -> URL? {
         FileManager.default
@@ -105,6 +105,7 @@ struct SettingsView: View {
     @State private var trackIsPlaying = false
     @State private var artwork: NSImage?
     @State private var artworkStamp: Date?
+    @State private var pendingWidgetReload: Task<Void, Never>?
     private let previewClock = Timer.publish(every: 2, tolerance: 0.5, on: .main, in: .common).autoconnect()
 
     init(onHeightChange: @escaping (CGFloat) -> Void = { _ in }) {
@@ -168,6 +169,16 @@ struct SettingsView: View {
         }
         .frame(maxHeight: .infinity, alignment: .top)
         .onAppear(perform: refreshPreview)
+        .onChange(of: tab) { _, newTab in
+            if newTab == .widget { refreshPreview() }
+        }
+        .onDisappear {
+            if pendingWidgetReload != nil {
+                pendingWidgetReload?.cancel()
+                pendingWidgetReload = nil
+                WidgetCenter.shared.reloadAllTimelines()
+            }
+        }
         .onReceive(previewClock) { _ in refreshPreview() }
     }
 
@@ -265,9 +276,9 @@ struct SettingsView: View {
         settingsForm {
             Section {
                 Toggle("Show player on the Lock Screen", isOn: $lockScreenPlayer)
-                    .onChange(of: lockScreenPlayer) { _, _ in save() }
+                    .onChange(of: lockScreenPlayer) { _, _ in saveLockScreenSettings() }
                 Toggle("Album cover as Lock Screen background", isOn: $lockScreenWallpaper)
-                    .onChange(of: lockScreenWallpaper) { _, _ in save() }
+                    .onChange(of: lockScreenWallpaper) { _, _ in saveLockScreenSettings() }
                     .disabled(!lockScreenPlayer)
             } footer: {
                 Text("While a song is up, the Lock Screen shows its cover, its progress and the playback buttons. Your own desktop picture comes back when you unlock.")
@@ -372,10 +383,15 @@ struct SettingsView: View {
 
     /// Reads the time and the song the way the widget does.
     private func refreshPreview() {
-        now = Date()
+        guard tab == .widget else { return }
+        let current = Date()
+        // Only bump `now` when the minute actually ticks, avoiding 30×/min blurred redraws.
+        if Int(current.timeIntervalSince1970 / 60) != Int(now.timeIntervalSince1970 / 60) {
+            now = current
+        }
         let d = SettingsView.store
         // A song paused past the idle time is off the widget, so it's off the preview too.
-        let idle = WidgetFaceModel.songIsIdle(at: now, in: d)
+        let idle = WidgetFaceModel.songIsIdle(at: current, in: d)
         let title = idle ? "" : d.string(forKey: "trackTitle") ?? ""
         if title != trackTitle { trackTitle = title }
         let artist = idle ? "" : d.string(forKey: "trackArtist") ?? ""
@@ -440,7 +456,14 @@ struct SettingsView: View {
         NotificationCenter.default.post(name: ScreenSaverBridge.wallPlaylistDidChange, object: nil)
     }
 
-    private func save() {
+    private func saveLockScreenSettings() {
+        let d = SettingsView.store
+        d.set(lockScreenPlayer, forKey: LockScreenPlayer.enabledKey)
+        d.set(lockScreenWallpaper, forKey: LockScreenPlayer.wallpaperEnabledKey)
+        NotificationCenter.default.post(name: ScreenSaverBridge.saverSettingsDidChange, object: nil)
+    }
+
+    private func save(immediateReload: Bool = false) {
         let d = SettingsView.store
         d.set(fontSize,       forKey: "clockFontSize")
         d.set(fontWeight,     forKey: "clockFontWeight")
@@ -453,10 +476,19 @@ struct SettingsView: View {
         d.set(backgroundBlur, forKey: "backgroundBlur")
         d.set(backgroundPosX, forKey: "backgroundPosX")
         d.set(backgroundPosY, forKey: "backgroundPosY")
-        d.set(lockScreenPlayer, forKey: LockScreenPlayer.enabledKey)
-        d.set(lockScreenWallpaper, forKey: LockScreenPlayer.wallpaperEnabledKey)
-        d.synchronize()
-        WidgetCenter.shared.reloadAllTimelines()
+        pendingWidgetReload?.cancel()
+        if immediateReload {
+            pendingWidgetReload = nil
+            WidgetCenter.shared.reloadAllTimelines()
+        } else {
+            // Debounce slider/text-field changes so the local preview stays instant without
+            // flooding WidgetKit at 60–120 Hz.
+            pendingWidgetReload = Task {
+                try? await Task.sleep(nanoseconds: 350_000_000)
+                guard !Task.isCancelled else { return }
+                WidgetCenter.shared.reloadAllTimelines()
+            }
+        }
     }
 
     /// Closes this window and starts the screen saver right away. The short pause lets the
@@ -495,9 +527,9 @@ struct SettingsView: View {
               let jpeg = NSBitmapImageRep(cgImage: cg)
                   .representation(using: .jpeg, properties: [.compressionFactor: 0.9])
         else { return }
-        try? jpeg.write(to: dest)
+        try? jpeg.write(to: dest, options: .atomic)
         backgroundImage = NSImage(contentsOf: dest)
-        save()
+        save(immediateReload: true)
     }
 
     /// Remove the custom picture; the widget falls back to the album cover.
@@ -506,6 +538,6 @@ struct SettingsView: View {
             try? FileManager.default.removeItem(at: dest)
         }
         backgroundImage = nil
-        save()
+        save(immediateReload: true)
     }
 }

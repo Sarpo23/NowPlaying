@@ -1,6 +1,7 @@
 import WidgetKit
 import SwiftUI
 import AppIntents
+import CoreImage
 import ImageIO
 
 // MARK: - Constants
@@ -63,34 +64,41 @@ struct NowPlayingProvider: TimelineProvider {
             growsWhenIdle: true, uses12Hour: false))
     }
 
+    /// Colour management off so `kCIInputBrightnessKey: -0.38` operates in display/sRGB space,
+    /// matching SwiftUI's `.brightness(-0.38)` in SettingsView instead of crushing dark covers.
+    private static let backdropContext = CIContext(options: [.workingColorSpace: NSNull(), .cacheIntermediates: false])
+
     func getSnapshot(in context: Context, completion: @escaping (NowPlayingEntry) -> Void) {
-        completion(NowPlayingEntry(face: loadShared(at: .now, family: context.family)))
+        let now = Date()
+        var face = loadShared(at: now, family: context.family)
+        if WidgetFaceModel.songIsIdle(at: now, in: UserDefaults(suiteName: groupID)) {
+            face.title = ""
+            face.artist = ""
+            face.cover = nil
+        }
+        completion(NowPlayingEntry(face: face))
     }
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<NowPlayingEntry>) -> Void) {
         let now = Date()
         let minuteStart = Calendar.current.dateInterval(of: .minute, for: now)!.start
-        // Read defaults and decode the artwork/background images ONCE, then stamp each minute's
-        // date onto that shared data. Decoding the (often >1 MB) cover per entry is what made the
-        // widget crawl to update; the images don't change across the hours anyway.
+        // Read defaults and pre-bake the backdrop ONCE, then stamp each minute's date onto
+        // that shared model.
         let shared = loadShared(at: minuteStart, family: context.family)
         let defaults = UserDefaults(suiteName: groupID)
-        // One per-minute entry for the next half hour. WidgetKit renders and stores every
-        // entry (with its background image) on each rebuild, at roughly 10 ms apiece — with
-        // 120 entries every song change or button tap took ~1.2 s to show, and back-to-back
-        // rebuilds queued behind each other. 30 keeps a rebuild near 0.3 s, and still leaves
-        // 10 minutes of runway for the clock if the scheduled rebuild is briefly throttled.
-        // Track/cover freshness comes from MusicPoller reloading on song change, which also
-        // re-bases the clock to "now".
+        let isPlaying = defaults?.bool(forKey: "isPlaying") ?? false
+        let pausedSince = defaults?.double(forKey: "pausedSince") ?? 0
+        let idleSeconds = Double({ let m = defaults?.integer(forKey: "idleMinutes") ?? 0; return m > 0 ? m : 30 }()) * 60
         let runwayMinutes = 30
         let entries = (0..<runwayMinutes).map { min in
             var face = shared
             face.date = Calendar.current.date(byAdding: .minute, value: min, to: minuteStart)!
             // Checked per minute, so a song paused long enough leaves the widget (and the
             // clocks grow) right on time, without the app having to say so.
-            if WidgetFaceModel.songIsIdle(at: face.date, in: defaults) {
+            if !isPlaying, pausedSince > 0, face.date.timeIntervalSince1970 - pausedSince >= idleSeconds {
                 face.title = ""
                 face.artist = ""
+                face.cover = nil
             }
             return NowPlayingEntry(face: face)
         }
@@ -98,10 +106,7 @@ struct NowPlayingProvider: TimelineProvider {
         completion(Timeline(entries: entries, policy: .after(reload)))
     }
 
-    /// Decodes the image at `url` at no more than `maxEdge` pixels per side. ImageIO decodes
-    /// straight to the target size instead of inflating the full image first — the widget only
-    /// shows these as a small blurred background, and blurring a full-size photo for every
-    /// timeline entry is what made refreshes slow (and risked the memory limit).
+    /// Decodes the image at `url` at no more than `maxEdge` pixels per side.
     private func decodeSmall(_ url: URL, maxEdge: Int) -> NSImage? {
         let opts: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
@@ -112,6 +117,65 @@ struct NowPlayingProvider: TimelineProvider {
               let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary)
         else { return nil }
         return NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+    }
+
+    private func familyPointSize(_ family: WidgetFamily) -> CGSize {
+        switch family {
+        case .systemSmall: return CGSize(width: 170, height: 170)
+        case .systemLarge: return CGSize(width: 344, height: 354)
+        default:           return CGSize(width: 344, height: 164)
+        }
+    }
+
+    /// Pre-bakes the cropped, positioned, blurred, darkened, saturated backdrop once per
+    /// timeline rebuild so WidgetKit archives a flat image instead of 30 live `.blur` trees.
+    private func bakeBackdrop(from url: URL, isCustom: Bool, family: WidgetFamily,
+                              blur: Double, posX: Double, posY: Double) -> NSImage? {
+        guard let source = CIImage(contentsOf: url, options: [.applyOrientationProperty: true]),
+              source.extent.width > 0, source.extent.height > 0 else { return nil }
+        let points = familyPointSize(family)
+        let pixelScale: CGFloat = blur >= 10 ? 1.0 : 2.0
+        let targetW = (points.width * pixelScale).rounded()
+        let targetH = (points.height * pixelScale).rounded()
+        let imgW = source.extent.width
+        let imgH = source.extent.height
+        let zoom: CGFloat = isCustom ? 1.15 : 1.2
+        let scale = max(targetW / imgW, targetH / imgH) * zoom
+        let scaledW = imgW * scale
+        let scaledH = imgH * scale
+
+        let offsetX: CGFloat
+        let offsetY: CGFloat
+        if isCustom {
+            let margin: CGFloat = 60 * pixelScale
+            func axisOffset(span: CGFloat, pos: Double) -> CGFloat {
+                guard span > 0 else { return 0 }
+                let usable = span - 2 * margin
+                if usable <= 0 { return -span / 2 }
+                return -(margin + usable * CGFloat(pos))
+            }
+            offsetX = axisOffset(span: scaledW - targetW, pos: posX)
+            // Core Image y=0 is bottom, while SwiftUI posY=0 is top.
+            offsetY = axisOffset(span: scaledH - targetH, pos: 1 - posY)
+        } else {
+            offsetX = -(scaledW - targetW) / 2
+            offsetY = -(scaledH - targetH) / 2
+        }
+
+        let targetRect = CGRect(x: 0, y: 0, width: targetW, height: targetH)
+        var img = source
+            .transformed(by: CGAffineTransform(translationX: -source.extent.minX, y: -source.extent.minY)
+                .concatenating(CGAffineTransform(scaleX: scale, y: scale))
+                .concatenating(CGAffineTransform(translationX: offsetX, y: offsetY)))
+        if blur > 0 {
+            img = img.clampedToExtent().applyingGaussianBlur(sigma: blur * pixelScale)
+        }
+        img = img.applyingFilter("CIColorControls", parameters: [
+            kCIInputBrightnessKey: -0.38,
+            kCIInputSaturationKey: 1.5,
+        ])
+        guard let cg = Self.backdropContext.createCGImage(img, from: targetRect) else { return nil }
+        return NSImage(cgImage: cg, size: NSSize(width: points.width, height: points.height))
     }
 
     /// Everything the widget needs for one refresh, loaded a single time; the timeline then
@@ -125,32 +189,39 @@ struct NowPlayingProvider: TimelineProvider {
         // showing it would mean "now playing" a song that isn't. Clock only, no stale media.
         let heartbeat = d?.double(forKey: "appHeartbeat") ?? 0
         let appAlive = Date().timeIntervalSince1970 - heartbeat < 300
+        let title = appAlive ? (d?.string(forKey: "trackTitle") ?? "") : ""
+        let artist = appAlive ? (d?.string(forKey: "trackArtist") ?? "") : ""
+        let isPlaying = appAlive && (d?.bool(forKey: "isPlaying") ?? false)
         let blur = (d?.object(forKey: "backgroundBlur") as? Double) ?? 30
-        // Under a strong blur a smaller image looks identical, and it's far less work to blur
-        // on every redraw. Only a lightly blurred background needs the full-size decode.
-        let heavyBlur = blur >= 10
-        // Custom background picture chosen in Settings (overrides the album cover when present).
-        let customBackground: NSImage? = container
-            .flatMap { decodeSmall($0.appendingPathComponent("background.jpg"), maxEdge: heavyBlur ? 400 : 1000) }
-        // The cover is only ever shown as the background, so when the custom picture is in
-        // use there's no reason to decode it at all. Note it is deliberately NOT tied to the
-        // title: the last song's cover should stay as the background even when nothing is
-        // playing (including after a reboot) — only the title/buttons row goes away.
-        let artwork: NSImage? = customBackground != nil ? nil : container
-            .flatMap { decodeSmall($0.appendingPathComponent("artwork.jpg"), maxEdge: heavyBlur ? 400 : 800) }
-        // Only the large face shows the cover as a picture; the others never pay for it.
-        let cover: NSImage? = family == .systemLarge
-            ? container.flatMap { decodeSmall($0.appendingPathComponent("artwork.jpg"), maxEdge: 320) } : nil
+        let posX = (d?.object(forKey: "backgroundPosX") as? Double) ?? 0.5
+        let posY = (d?.object(forKey: "backgroundPosY") as? Double) ?? 0.5
+        // Pre-bake the backdrop once (custom picture wins over album cover).
+        let bgURL = container?.appendingPathComponent("background.jpg")
+        let artURL = container?.appendingPathComponent("artwork.jpg")
+        let bakedBackdrop: NSImage?
+        if let bgURL, FileManager.default.fileExists(atPath: bgURL.path),
+           let baked = bakeBackdrop(from: bgURL, isCustom: true, family: family, blur: blur, posX: posX, posY: posY) {
+            bakedBackdrop = baked
+        } else if let artURL, FileManager.default.fileExists(atPath: artURL.path),
+                  let baked = bakeBackdrop(from: artURL, isCustom: false, family: family, blur: blur, posX: posX, posY: posY) {
+            bakedBackdrop = baked
+        } else {
+            bakedBackdrop = nil
+        }
+        // Only the large face shows the sharp cover, and only when a song is actually up.
+        let cover: NSImage? = (family == .systemLarge && !title.isEmpty)
+            ? artURL.flatMap { decodeSmall($0, maxEdge: 320) } : nil
         let size = d?.double(forKey: "clockFontSize") ?? 0
         return WidgetFaceModel(
             date: date,
-            title:  appAlive ? (d?.string(forKey: "trackTitle") ?? "") : "",
-            artist: appAlive ? (d?.string(forKey: "trackArtist") ?? "") : "",
-            isPlaying: appAlive && (d?.bool(forKey: "isPlaying") ?? false),
-            artwork: artwork, cover: cover, customBackground: customBackground,
+            title: title,
+            artist: artist,
+            isPlaying: isPlaying,
+            artwork: nil, cover: cover, customBackground: nil,
+            bakedBackdrop: bakedBackdrop,
             backgroundBlur: blur,
-            backgroundPosX: (d?.object(forKey: "backgroundPosX") as? Double) ?? 0.5,
-            backgroundPosY: (d?.object(forKey: "backgroundPosY") as? Double) ?? 0.5,
+            backgroundPosX: posX,
+            backgroundPosY: posY,
             fontSize:   size == 0 ? 46 : size,
             fontWeight: d?.string(forKey: "clockFontWeight") ?? "light",
             city1Label: d?.string(forKey: "city1Label") ?? "BER",

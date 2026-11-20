@@ -17,6 +17,7 @@ final class NowPlayingSaverView: ScreenSaverView {
 
     private var cardHost: NSView?
     private var isActive = true
+    private var pausedForSleep = false
     private nonisolated(unsafe) var stopObserver: NSObjectProtocol?
     private nonisolated(unsafe) var sleepObserver: NSObjectProtocol?
     private nonisolated(unsafe) var wakeObserver: NSObjectProtocol?
@@ -40,26 +41,37 @@ final class NowPlayingSaverView: ScreenSaverView {
         host.autoresizingMask = [.width, .height]
         addSubview(host)
         cardHost = host
-        reload()
 
         // The host often never calls stopAnimation() and keeps old instances alive, so also
-        // stop on the system's own "saver is going away" notice (and when displays sleep).
+        // call stopAnimation() on "saver is going away" (for full-screen instances, not System
+        // Settings thumbnails) so `isAnimating` clears and display wake can't revive a zombie.
         stopObserver = DistributedNotificationCenter.default().addObserver(
             forName: Notification.Name("com.apple.screensaver.willstop"), object: nil, queue: .main
         ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.pauseAll() }
+            MainActor.assumeIsolated {
+                guard let self, !self.isThumbnail else { return }
+                self.pausedForSleep = false
+                self.stopAnimation()
+            }
         }
         let ws = NSWorkspace.shared.notificationCenter
         sleepObserver = ws.addObserver(
             forName: NSWorkspace.screensDidSleepNotification, object: nil, queue: .main
         ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.pauseAll() }
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                if self.isActive {
+                    self.pausedForSleep = true
+                    self.pauseAll()
+                }
+            }
         }
         wakeObserver = ws.addObserver(
             forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated {
-                guard let self, self.isAnimating else { return }
+                guard let self, self.pausedForSleep, self.isAnimating, self.window != nil else { return }
+                self.pausedForSleep = false
                 self.isActive = true
                 self.model.isShown = true
                 self.stateStamp = nil
@@ -88,6 +100,7 @@ final class NowPlayingSaverView: ScreenSaverView {
 
     override func startAnimation() {
         super.startAnimation()
+        pausedForSleep = false
         isActive = true
         model.isShown = true
         stateStamp = nil
@@ -96,6 +109,7 @@ final class NowPlayingSaverView: ScreenSaverView {
 
     override func stopAnimation() {
         super.stopAnimation()
+        pausedForSleep = false
         pauseAll()
     }
 
@@ -107,10 +121,16 @@ final class NowPlayingSaverView: ScreenSaverView {
     /// The host makes one saver per display; size the card and backdrop for this one.
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        guard let screen = window?.screen, screen != state.screen else { return }
+        guard let window else {
+            pausedForSleep = false
+            pauseAll()
+            return
+        }
+        guard let screen = window.screen, screen != state.screen else { return }
         state.screen = screen
         stateStamp = nil
-        coverName = nil
+        backdropCoverName = nil
+        cardCoverName = nil
         reload()
     }
 
@@ -130,7 +150,9 @@ final class NowPlayingSaverView: ScreenSaverView {
 
     private var stateStamp: Date?
     private var motionEnabled = true
-    private var coverName: String?
+    private var backdropCoverName: String?
+    private var cardCoverName: String?
+    private var cardCoverGeneration = 0
 
     private func reload() {
         guard isActive else { return }
@@ -172,12 +194,39 @@ final class NowPlayingSaverView: ScreenSaverView {
         // it. So the saver keeps only the backdrop then (the settings thumbnail always shows it).
         state.showsCard = isThumbnail || !(json["locked"] as? Bool ?? false)
 
-        if let name = json["cover"] as? String, name != coverName {
+        if let name = json["cover"] as? String {
             let url = Self.folder.appendingPathComponent(name)
-            guard let image = NSImage(contentsOf: url) else { return }
-            coverName = name
-            backdrop.setCover(url, screen: state.screen)
-            withAnimation(.easeInOut(duration: 0.8)) { model.setArtwork(image) }
+            if !FileManager.default.fileExists(atPath: url.path) {
+                // Cover may still be moving into place; retry on the next 1 s tick.
+                stateStamp = nil
+                return
+            }
+            if name != backdropCoverName {
+                backdropCoverName = name
+                let targetPoints = isThumbnail && bounds.width > 0 && bounds.height > 0 ? bounds.size : nil
+                backdrop.setCover(url, screen: state.screen, overridePoints: targetPoints) { [weak self] ok in
+                    guard let self, !ok, self.backdropCoverName == name else { return }
+                    self.backdropCoverName = nil
+                    self.stateStamp = nil
+                }
+            }
+            // Only decode card artwork + blurs + glow when this saver actually shows the card.
+            if state.showsCard, name != cardCoverName {
+                cardCoverGeneration += 1
+                let gen = cardCoverGeneration
+                Task {
+                    let assets = await Task.detached(priority: .userInitiated) {
+                        CoverAssets.make(from: url, maxPixelSize: 880)
+                    }.value
+                    guard gen == self.cardCoverGeneration else { return }
+                    guard let assets else {
+                        self.stateStamp = nil
+                        return
+                    }
+                    self.cardCoverName = name
+                    self.model.setCover(assets)
+                }
+            }
         }
     }
 }
@@ -202,7 +251,7 @@ struct SaverRootView: View {
             // Laid out in the lock screen's own points, then scaled to fit — so the small
             // preview in System Settings is a scaled-down copy of the real thing.
             let screenHeight = state.screenHeight ?? geo.size.height
-            let scale = geo.size.height / screenHeight
+            let scale = screenHeight > 0 ? geo.size.height / screenHeight : 1
             // Only the card: the backdrop (or, without a track, the cover wall) is drawn by the
             // views underneath.
             ZStack {
@@ -238,6 +287,7 @@ final class SaverBackdropView: NSView {
     /// Dims the colours while the music is paused.
     private let hush = CALayer()
     private var shadingSize: CGSize = .zero
+    private var coverGeneration = 0
     private var isRunning = false
     private var isPlaying = true
     private var motionEnabled = true
@@ -248,7 +298,10 @@ final class SaverBackdropView: NSView {
         wantsLayer = true
         layer?.backgroundColor = NSColor.black.cgColor
         layer?.masksToBounds = true
-        for field in [circling, mirrored] { field.contentsGravity = .resizeAspectFill }
+        for field in [circling, mirrored] {
+            field.contentsGravity = .resizeAspectFill
+            field.isOpaque = true
+        }
         mirrored.transform = CATransform3DMakeScale(-1, 1, 1)
         turning.addSublayer(mirrored)
         turning.opacity = 0.5
@@ -267,39 +320,65 @@ final class SaverBackdropView: NSView {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
-    /// Shows `cover`'s colours, melting over from the previous song's.
-    func setCover(_ cover: URL, screen: NSScreen?) {
+    deinit {
+        ticker?.invalidate()
+    }
+
+    /// Shows `cover`'s colours, melting over from the previous song's. Rendered off the main
+    /// thread so cover changes never stall animations.
+    func setCover(_ cover: URL, screen: NSScreen?, overridePoints: CGSize? = nil,
+                  completion: (@MainActor (Bool) -> Void)? = nil) {
         let screen = screen ?? window?.screen ?? NSScreen.screens.first
         let scale = screen?.backingScaleFactor ?? 2
-        let points = screen?.frame.size ?? CGSize(width: 1728, height: 1117)
+        let points = overridePoints ?? screen?.frame.size ?? CGSize(width: 1728, height: 1117)
         let size = CGSize(width: points.width * scale, height: points.height * scale)
-        guard let field = CoverBackdrop.field(cover: cover, size: size),
-              let colours = CoverBackdrop.context.createCGImage(field, from: field.extent) else { return }
-        // Shading (vignette + top gradient + fine grain) at 1× point resolution uses 4× less
-        // VRAM bandwidth per composited frame on Retina displays with no visible loss.
-        if points != shadingSize {
-            shadingSize = points
-            shading.contents = CoverBackdrop.context.createCGImage(
-                CoverBackdrop.shading(size: points), from: CGRect(origin: .zero, size: points))
-        }
-        for field in [circling, mirrored] {
-            if field.contents != nil, isRunning {
-                let melt = CATransition()
-                melt.type = .fade
-                melt.duration = 1.6
-                melt.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-                // Like every other animation here: never at the display's full rate.
-                melt.preferredFrameRateRange = CAFrameRateRange(minimum: 15, maximum: 30, preferred: 30)
-                field.add(melt, forKey: "melt")
+        let needsShading = points != shadingSize
+        coverGeneration += 1
+        let gen = coverGeneration
+        Task {
+            let rendered: (colours: CGImage, shading: CGImage?)? = await Task.detached(priority: .userInitiated) {
+                guard let field = CoverBackdrop.field(cover: cover, size: size),
+                      let colours = CoverBackdrop.context.createCGImage(field, from: field.extent)
+                else { return nil }
+                let shadeImg = needsShading
+                    ? CoverBackdrop.context.createCGImage(
+                        CoverBackdrop.shading(size: points), from: CGRect(origin: .zero, size: points))
+                    : nil
+                return (colours, shadeImg)
+            }.value
+            guard gen == self.coverGeneration else { return }
+            guard let rendered else {
+                completion?(false)
+                return
             }
-            field.contents = colours
+            if let shadeImg = rendered.shading {
+                self.shadingSize = points
+                self.shading.contents = shadeImg
+            }
+            for field in [self.circling, self.mirrored] {
+                if field.contents != nil, self.isRunning {
+                    let melt = CATransition()
+                    melt.type = .fade
+                    melt.duration = 1.6
+                    melt.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                    melt.preferredFrameRateRange = CAFrameRateRange(minimum: 15, maximum: 24, preferred: 20)
+                    field.add(melt, forKey: "melt")
+                }
+                field.contents = rendered.colours
+            }
+            completion?(true)
         }
     }
 
     func setRunning(_ running: Bool) {
         guard running != isRunning else { return }
         isRunning = running
-        if running { arrange() }
+        if running {
+            arrange()
+        } else {
+            circling.removeAnimation(forKey: "melt")
+            mirrored.removeAnimation(forKey: "melt")
+        }
         updateTicking()
         NSAnimationContext.runAnimationGroup { context in
             context.duration = 0.8
@@ -333,7 +412,7 @@ final class SaverBackdropView: NSView {
     /// Sizes the layers for the view.
     private func arrange() {
         arrangedSize = bounds.size
-        guard bounds.width > 0 else { return }
+        guard bounds.width > 0, bounds.height > 0 else { return }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         shading.frame = bounds
@@ -358,7 +437,7 @@ final class SaverBackdropView: NSView {
     private static let circlePeriod: Double = 45     // seconds per lap
     private static let turnPeriod: Double = 130       // seconds per turn
 
-    private var ticker: Timer?
+    private nonisolated(unsafe) var ticker: Timer?
     private var tickRate: Double = 0
     /// Seconds of motion so far; stands still while paused, so it resumes where it stopped.
     private var travelled: Double = 0
@@ -390,7 +469,7 @@ final class SaverBackdropView: NSView {
 
     /// Puts both colour layers where `travelled` says they are.
     private func place() {
-        guard bounds.width > 0 else { return }
+        guard bounds.width > 0, bounds.height > 0 else { return }
         let lap = 2 * Double.pi * travelled / Self.circlePeriod
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -406,14 +485,23 @@ final class SaverBackdropView: NSView {
 /// Shown when nothing is playing: rows of album covers from the user's playlist, tilted slightly and
 /// drifting sideways in alternating directions, dimmed so the system clock stays the focus.
 /// The drift is plain Core Animation — the render server moves the rows on its own, with no
-/// per-frame work in the saver — capped at 30 fps.
+/// per-frame work in the saver — capped at 20 fps.
 final class CoverWallView: NSView {
     private static let rows = 5
     private static let gap: CGFloat = 10
     private static let tilt: CGFloat = -0.12          // radians, ~7°
     private static let speed: CGFloat = 9             // points per second at full-screen size
     /// A random pick from the playlist's covers each time the wall loads.
-    private static let maxCovers = 96
+    private nonisolated static let maxCovers = 96
+
+    private struct RowSpec {
+        let layer: CALayer
+        let startX: CGFloat
+        let loopWidth: CGFloat
+        let leftward: Bool
+        let duration: CFTimeInterval
+        let timeOffset: CFTimeInterval
+    }
 
     private let container = CALayer()
     /// An even dimming of the whole wall…
@@ -423,7 +511,10 @@ final class CoverWallView: NSView {
     private let shading = CALayer()
     private var shadingSize: CGSize = .zero
     private var covers: [CGImage] = []
+    private var rowSpecs: [RowSpec] = []
+    private var lastFolder: URL?
     private var folderStamp: Date?
+    private var loadGeneration = 0
     private var isRunning = false
     private var motionEnabled = true
     private var builtSize: CGSize = .zero
@@ -451,7 +542,19 @@ final class CoverWallView: NSView {
     func setRunning(_ running: Bool) {
         guard running != isRunning else { return }
         isRunning = running
-        if running { rebuild() } else { stopDrift() }
+        if running {
+            if bounds.size == builtSize, !rowSpecs.isEmpty {
+                if motionEnabled { startDrift() }
+            } else {
+                rebuild()
+            }
+        } else {
+            stopDrift()
+            // Cancel any in-flight decode and drop tile bitmaps while hidden, keeping
+            // `folderStamp` intact so waking with unchanged strips resumes without re-decoding.
+            loadGeneration += 1
+            covers = []
+        }
         NSAnimationContext.runAnimationGroup { context in
             context.duration = 0.8
             animator().alphaValue = running ? 1 : 0
@@ -462,25 +565,42 @@ final class CoverWallView: NSView {
         guard enabled != motionEnabled else { return }
         motionEnabled = enabled
         guard isRunning else { return }
-        if enabled { rebuild() } else { stopDrift() }
+        if enabled {
+            if bounds.size == builtSize, !rowSpecs.isEmpty {
+                startDrift()
+            } else {
+                rebuild()
+            }
+        } else {
+            stopDrift()
+        }
     }
 
-    /// Reloads the covers when the history folder has changed since the last look.
-    func reloadCovers(from folder: URL) {
+    /// Reloads the covers off the main thread when the history folder has changed.
+    func reloadCovers(from folder: URL, force: Bool = false) {
+        lastFolder = folder
         let stamp = try? folder.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
-        guard stamp != folderStamp || covers.isEmpty else { return }
+        guard force || stamp != folderStamp || (covers.isEmpty && rowSpecs.isEmpty) else { return }
         folderStamp = stamp
-        let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
-        let options: [CFString: Any] = [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceThumbnailMaxPixelSize: 384,
-            kCGImageSourceCreateThumbnailWithTransform: true,
-        ]
-        covers = files.filter { $0.pathExtension == "jpg" }.shuffled().prefix(Self.maxCovers).compactMap { url in
-            CGImageSourceCreateWithURL(url as CFURL, nil)
-                .flatMap { CGImageSourceCreateThumbnailAtIndex($0, 0, options as CFDictionary) }
+        loadGeneration += 1
+        let gen = loadGeneration
+        Task {
+            let decoded: [CGImage] = await Task.detached(priority: .utility) {
+                let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
+                let options: [CFString: Any] = [
+                    kCGImageSourceCreateThumbnailFromImageAlways: true,
+                    kCGImageSourceThumbnailMaxPixelSize: 256,
+                    kCGImageSourceCreateThumbnailWithTransform: true,
+                ]
+                return files.filter { $0.pathExtension == "jpg" }.shuffled().prefix(Self.maxCovers).compactMap { url in
+                    CGImageSourceCreateWithURL(url as CFURL, nil)
+                        .flatMap { CGImageSourceCreateThumbnailAtIndex($0, 0, options as CFDictionary) }
+                }
+            }.value
+            guard gen == self.loadGeneration, self.isRunning else { return }
+            self.covers = decoded
+            self.rebuild()
         }
-        if isRunning { rebuild() }
     }
 
     override func layout() {
@@ -493,19 +613,37 @@ final class CoverWallView: NSView {
         if isRunning, bounds.size != builtSize { rebuild() }
     }
 
+    private func startDrift() {
+        for spec in rowSpecs {
+            let drift = CABasicAnimation(keyPath: "position.x")
+            drift.fromValue = spec.leftward ? spec.startX : spec.startX - spec.loopWidth
+            drift.toValue = spec.leftward ? spec.startX - spec.loopWidth : spec.startX
+            drift.duration = spec.duration
+            drift.repeatCount = .infinity
+            drift.timeOffset = spec.timeOffset
+            drift.preferredFrameRateRange = CAFrameRateRange(minimum: 15, maximum: 24, preferred: 20)
+            spec.layer.add(drift, forKey: "drift")
+        }
+    }
+
     private func stopDrift() {
         container.sublayers?.forEach { $0.removeAllAnimations() }
     }
 
     private func rebuild() {
+        guard bounds.width > 0, bounds.height > 0 else { return }
+        if covers.isEmpty {
+            if let folder = lastFolder { reloadCovers(from: folder, force: true) }
+            return
+        }
         builtSize = bounds.size
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         container.sublayers?.forEach { $0.removeFromSuperlayer() }
+        rowSpecs = []
         shade.frame = bounds
         shading.frame = bounds
         defer { CATransaction.commit() }
-        guard !covers.isEmpty, bounds.width > 0 else { return }
 
         let shadingExtent = CGSize(width: bounds.width.rounded(.up), height: bounds.height.rounded(.up))
         if shadingExtent != shadingSize {
@@ -548,18 +686,14 @@ final class CoverWallView: NSView {
             }
             container.addSublayer(rowLayer)
 
-            guard motionEnabled else { continue }
-            // Alternate directions; the second half repeats the first, so the loop is seamless.
-            let leftward = row % 2 == 0
-            let drift = CABasicAnimation(keyPath: "position.x")
-            drift.fromValue = leftward ? startX : startX - loopWidth
-            drift.toValue = leftward ? startX - loopWidth : startX
-            drift.duration = CFTimeInterval(loopWidth / (Self.speed * unit))
-            drift.repeatCount = .infinity
-            drift.timeOffset = drift.duration * Double(row) / Double(rowCount)
-            drift.preferredFrameRateRange = CAFrameRateRange(minimum: 15, maximum: 24, preferred: 20)
-            rowLayer.add(drift, forKey: "drift")
+            let duration = CFTimeInterval(loopWidth / max(Self.speed * unit, 0.1))
+            rowSpecs.append(RowSpec(
+                layer: rowLayer, startX: startX, loopWidth: loopWidth,
+                leftward: row % 2 == 0, duration: duration,
+                timeOffset: duration * Double(row) / Double(rowCount)
+            ))
         }
+        if motionEnabled { startDrift() }
     }
 
     /// Pre-renders one seamless row segment (width `perLoop * (tile + gap)`, height `tile`) with

@@ -1,13 +1,49 @@
 import AppKit
 import CoreImage
+import ImageIO
 import SwiftUI
 
 // The player card shared by the lock screen (LockScreenPlayer.swift) and the screen saver
 // (NowPlayingSaver/), which compiles this file too — so both always look the same.
 
-enum Source: String {
+enum Source: String, Sendable {
     case music   = "Music"
     case spotify = "Spotify"
+}
+
+/// Pre-decoded cover + blurred transition frames + ambient glow, built once off the main thread
+/// so cover changes never block UI or duplicate Core Image blurs across displays.
+nonisolated struct CoverAssets: @unchecked Sendable {
+    let artwork: NSImage
+    let sharpCG: CGImage
+    let glow: NSImage?
+    let blurredSoft: CGImage?
+    let blurredDeep: CGImage?
+
+    static func make(from url: URL, maxPixelSize: Int = 880) -> CoverAssets? {
+        let opts: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+        ]
+        guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary)
+        else { return nil }
+        return make(from: cg)
+    }
+
+    static func make(from image: NSImage) -> CoverAssets? {
+        guard let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
+        return make(from: cg, image: image)
+    }
+
+    private static func make(from cg: CGImage, image: NSImage? = nil) -> CoverAssets {
+        let art = image ?? NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+        let glow = CoverGlow.image(for: cg, side: LockScreenPlayerView.artworkSize)
+        let soft = CoverTransitionView.blurred(cg, by: CoverTransitionView.softness[0], side: 256)
+        let deep = CoverTransitionView.blurred(cg, by: CoverTransitionView.softness[1], side: 128)
+        return CoverAssets(artwork: art, sharpCG: cg, glow: glow, blurredSoft: soft, blurredDeep: deep)
+    }
 }
 
 // MARK: - Model
@@ -19,10 +55,11 @@ final class LockScreenModel {
     var isPlaying = false
     var source: Source = .music
     var album = ""
-    /// Set through `setArtwork`, which keeps the glow in step.
-    private(set) var artwork: NSImage?
+    /// Precomputed cover + blurs + glow, set via `setCover(_:)` or `setArtwork(_:)`.
+    private(set) var coverAssets: CoverAssets?
+    var artwork: NSImage? { coverAssets?.artwork }
     /// The cover's colours blurred outwards, drawn behind it (see `CoverGlow`).
-    private(set) var glow: NSImage?
+    var glow: NSImage? { coverAssets?.glow }
     /// nil until known, and for Spotify, which doesn't expose favourites.
     var isFavorite: Bool?
     /// SF Symbol for where the sound is going (AirPods, the Mac's speakers, AirPlay…).
@@ -40,14 +77,20 @@ final class LockScreenModel {
     /// buttons there could never be pressed.
     var hidesControls = false
 
+    func setCover(_ assets: CoverAssets) {
+        coverAssets = assets
+    }
+
     func setArtwork(_ image: NSImage) {
-        artwork = image
-        glow = CoverGlow.image(for: image, side: LockScreenPlayerView.artworkSize)
+        if let assets = CoverAssets.make(from: image) {
+            coverAssets = assets
+        }
     }
 
     func elapsed(at date: Date) -> Double {
-        guard isPlaying else { return position }
-        return min(position + date.timeIntervalSince(positionDate), duration)
+        guard isPlaying else { return max(position, 0) }
+        let delta = max(date.timeIntervalSince(positionDate), 0)
+        return min(max(position, 0) + delta, max(duration, 0))
     }
 }
 
@@ -63,35 +106,45 @@ final class LockScreenModel {
 /// separate layers (`field` under `shading`) so the colours can drift under the shading.
 enum CoverBackdrop {
     /// Colour management is off on purpose: the shading is then blended in display space, the
-    /// way Core Animation blends the saver's layers, so both come out the same.
-    nonisolated static let context = CIContext(options: [.workingColorSpace: NSNull()])
+    /// way Core Animation blends the saver's layers, so both come out the same. Intermediate
+    /// caching is off so Metal scratch surfaces are released immediately between songs.
+    nonisolated static let context = CIContext(options: [.workingColorSpace: NSNull(), .cacheIntermediates: false])
 
-    /// The colour field is rendered at this fraction of the screen and scaled up: it has no
-    /// detail to lose, and it's a fraction of the work and the memory.
-    nonisolated static let fieldScale: CGFloat = 0.25
+    /// The colour field is rendered at this fraction of the screen and scaled up: it is pure
+    /// heavy blur with no detail to lose, and 0.125× cuts GPU blur work ~8× vs 0.25×.
+    nonisolated static let fieldScale: CGFloat = 0.125
 
     /// The cover's colours filling a screen of `size`, at `fieldScale` of that size.
     nonisolated static func field(cover: URL, size: CGSize) -> CIImage? {
-        guard let source = CIImage(contentsOf: cover, options: [.applyOrientationProperty: true])
+        guard let source = CIImage(contentsOf: cover, options: [.applyOrientationProperty: true]),
+              source.extent.width > 0, source.extent.height > 0,
+              size.width > 0, size.height > 0
         else { return nil }
-        let small = CGSize(width: size.width * fieldScale, height: size.height * fieldScale)
+        let small = CGSize(width: max((size.width * fieldScale).rounded(.up), 32),
+                           height: max((size.height * fieldScale).rounded(.up), 32))
         let scale = max(small.width / source.extent.width, small.height / source.extent.height)
-        let blurred = source
-            .applyingFilter("CILanczosScaleTransform",
-                            parameters: [kCIInputScaleKey: scale, kCIInputAspectRatioKey: 1])
-            .clampedToExtent()
-            .applyingGaussianBlur(sigma: max(small.width, small.height) * 0.035)
-            .applyingFilter("CIColorControls", parameters: [
-                kCIInputSaturationKey: 1.2, kCIInputBrightnessKey: -0.04, kCIInputContrastKey: 1.05,
-            ])
-        let full = source.extent.applying(CGAffineTransform(scaleX: scale, y: scale))
+        let scaled = source.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+        let full = scaled.extent
         let crop = CGRect(x: full.midX - small.width / 2, y: full.midY - small.height / 2,
                           width: small.width, height: small.height)
+        let colorParams: [String: Any] = [
+            kCIInputSaturationKey: 1.2, kCIInputBrightnessKey: -0.04, kCIInputContrastKey: 1.05,
+        ]
+        // Measure average brightness on a tiny unblurred 64×64 crop (mathematically equivalent
+        // to the blurred field's average) so the expensive Gaussian blur runs only once.
+        let sampleScale = 64 / max(crop.width, crop.height)
+        let sample = scaled.cropped(to: crop)
+            .transformed(by: CGAffineTransform(translationX: -crop.minX, y: -crop.minY)
+                .concatenating(CGAffineTransform(scaleX: sampleScale, y: sampleScale)))
+            .applyingFilter("CIColorControls", parameters: colorParams)
+        let dim = min(1, max(dimFloor, readableBrightness / max(brightness(of: sample), 0.01)))
+
+        let blurred = scaled
+            .clampedToExtent()
+            .applyingGaussianBlur(sigma: max(small.width, small.height) * 0.035)
+            .applyingFilter("CIColorControls", parameters: colorParams)
         let field = blurred.cropped(to: crop)
             .transformed(by: CGAffineTransform(translationX: -crop.minX, y: -crop.minY))
-        // Light covers are dimmed just enough for the white text and the system clock to
-        // stay readable; dark and mid-toned ones are left as bright as they are.
-        let dim = min(1, max(dimFloor, readableBrightness / max(brightness(of: field), 0.01)))
         guard dim < 1 else { return field }
         return field.applyingFilter("CIColorMatrix", parameters: [
             "inputRVector": CIVector(x: dim, y: 0, z: 0, w: 0),
@@ -155,8 +208,10 @@ enum CoverBackdrop {
 
     /// Colours and shading in one picture of `size`, for the lock screen's wallpaper.
     nonisolated static func image(cover: URL, size: CGSize) -> CIImage? {
-        guard let field = field(cover: cover, size: size) else { return nil }
-        let colours = field.transformed(by: CGAffineTransform(scaleX: 1 / fieldScale, y: 1 / fieldScale))
+        guard let field = field(cover: cover, size: size),
+              field.extent.width > 0, field.extent.height > 0 else { return nil }
+        let colours = field.transformed(by: CGAffineTransform(
+            scaleX: size.width / field.extent.width, y: size.height / field.extent.height))
         return shading(size: size).composited(over: colours).cropped(to: CGRect(origin: .zero, size: size))
     }
 }
@@ -168,13 +223,18 @@ enum CoverBackdrop {
 /// bars animate.
 enum CoverGlow {
     /// How far the glow reaches beyond the cover, in points.
-    static let reach: CGFloat = 90
+    nonisolated static let reach: CGFloat = 90
 
     /// A picture `side + 2 * reach` points square, with the glow of a `side`-point cover in
     /// its middle.
-    static func image(for art: NSImage, side: CGFloat) -> NSImage? {
+    nonisolated static func image(for art: NSImage, side: CGFloat) -> NSImage? {
         guard let cg = art.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
-        let px: CGFloat = 0.5                           // pixels per point: it's all blur
+        return image(for: cg, side: side)
+    }
+
+    nonisolated static func image(for cg: CGImage, side: CGFloat) -> NSImage? {
+        guard cg.width > 0, cg.height > 0 else { return nil }
+        let px: CGFloat = 0.25                          // pixels per point: pure wide blur
         let cover = CIImage(cgImage: cg).transformed(by: CGAffineTransform(
             scaleX: side * px / CGFloat(cg.width), y: side * px / CGFloat(cg.height)))
         let glow = cover
@@ -193,7 +253,7 @@ enum LockScreenCommand { case playPause, next, previous, favorite }
 /// The cover on its own, large, with a compact glass control bar underneath — the layout of
 /// iOS's lock-screen player, sized for a Mac display.
 struct LockScreenPlayerView: View {
-    static let artworkSize: CGFloat = 440
+    nonisolated static let artworkSize: CGFloat = 440
     private static var barWidth: CGFloat { artworkSize }
     private static let spacing: CGFloat = 18
     private static let barHeight: CGFloat = 132
@@ -227,14 +287,14 @@ struct LockScreenPlayerView: View {
         .environment(\.colorScheme, .dark)
         .opacity(model.isShown ? 1 : 0)
         .scaleEffect(model.isShown ? 1 : 0.94)
-        .blur(radius: model.isShown ? 0 : 12)
         .frame(width: Self.windowSize.width, height: Self.windowSize.height)
     }
 
     private var artwork: some View {
-        ZStack {
-            if let art = model.artwork {
-                TransitioningCover(image: art)
+        let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
+        return ZStack {
+            if let assets = model.coverAssets {
+                TransitioningCover(assets: assets)
             } else {
                 LinearGradient(colors: [Color(white: 0.32), Color(white: 0.16)],
                                startPoint: .topLeading, endPoint: .bottomTrailing)
@@ -244,23 +304,28 @@ struct LockScreenPlayerView: View {
             }
         }
         .frame(width: Self.artworkSize, height: Self.artworkSize)
-        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .clipShape(shape)
         .overlay {
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .strokeBorder(.white.opacity(0.14), lineWidth: 0.5)
+            shape.strokeBorder(.white.opacity(0.14), lineWidth: 0.5)
         }
-        // A tight contact shadow plus a wide soft one, so the cover lifts off the backdrop…
-        .shadow(color: .black.opacity(model.isPlaying ? 0.3 : 0.2), radius: 4, y: 2)
-        .shadow(color: .black.opacity(model.isPlaying ? 0.3 : 0.25), radius: model.isPlaying ? 30 : 16,
-                y: model.isPlaying ? 18 : 10)
-        // …and its own colours glowing out from behind it, stronger while it plays.
+        // Shadows sit on a static opaque shape behind the cover so Core Animation never
+        // re-rasterises the shadow alpha mask during cover transitions.
         .background {
-            if let glow = model.glow {
-                DissolvingImage(image: glow)
-                    .frame(width: Self.artworkSize + CoverGlow.reach * 2,
-                           height: Self.artworkSize + CoverGlow.reach * 2)
-                    .offset(y: 20)
-                    .opacity(model.isPlaying ? 0.85 : 0.4)
+            ZStack {
+                if let glow = model.glow {
+                    DissolvingImage(image: glow)
+                        .frame(width: Self.artworkSize + CoverGlow.reach * 2,
+                               height: Self.artworkSize + CoverGlow.reach * 2)
+                        .offset(y: 20)
+                        .opacity(model.isPlaying ? 0.85 : 0.4)
+                        .allowsHitTesting(false)
+                }
+                shape
+                    .fill(.black)
+                    .frame(width: Self.artworkSize - 1, height: Self.artworkSize - 1)
+                    .shadow(color: .black.opacity(model.isPlaying ? 0.3 : 0.2), radius: 4, y: 2)
+                    .shadow(color: .black.opacity(model.isPlaying ? 0.3 : 0.25), radius: model.isPlaying ? 30 : 16,
+                            y: model.isPlaying ? 18 : 10)
                     .allowsHitTesting(false)
             }
         }
@@ -330,12 +395,12 @@ struct LockScreenPlayerView: View {
 /// A cover that gives way to the next song's by melting into a blur, out of which the new one
 /// sharpens — the way the backdrop behind it is made.
 struct TransitioningCover: NSViewRepresentable {
-    let image: NSImage
+    let assets: CoverAssets
 
     func makeNSView(context: Context) -> CoverTransitionView { CoverTransitionView() }
 
     func updateNSView(_ view: CoverTransitionView, context: Context) {
-        view.show(image)
+        view.show(assets)
     }
 }
 
@@ -345,22 +410,22 @@ struct TransitioningCover: NSViewRepresentable {
 /// picture swells by a hair at the blurriest point, the way a lens breathes. Every step fades
 /// in over the one before, which stays solid underneath, so the cover's square is always
 /// covered by a solid picture — never two half-transparent ones with the backdrop showing
-/// through both. The blurred pictures are made once, up front: a live blur would be redone
-/// on every frame.
+/// through both. The blurred pictures are precomputed off the main thread in `CoverAssets` and
+/// reused for the outgoing cover, eliminating main-thread GPU stalls on cover change.
 final class CoverTransitionView: NSView {
     /// How long the change takes; the glow behind the cover turns over in the same time.
     static let duration: CFTimeInterval = 1.35
 
     /// The steps between the two sharp covers: how blurred (as a fraction of the cover's
     /// side), and when each fades in (fractions of `duration`).
-    private static let softness: [CGFloat] = [0.022, 0.085]
+    nonisolated static let softness: [CGFloat] = [0.022, 0.085]
     private static let oldSteps: [(start: Double, end: Double)] = [(0.00, 0.20), (0.13, 0.40)]
     private static let newSteps: [(start: Double, end: Double)] = [(0.32, 0.62), (0.54, 0.80)]   // deep, then soft
     private static let sharpStep = (start: 0.72, end: 1.0)
     /// How much the picture swells at the blurriest point.
     private static let swell: CGFloat = 1.035
 
-    private var shown: NSImage?
+    private var shown: CoverAssets?
     /// Holds the pictures, and is what swells.
     private let stage = CALayer()
     private var current: CALayer?
@@ -387,11 +452,10 @@ final class CoverTransitionView: NSView {
         CATransaction.commit()
     }
 
-    func show(_ image: NSImage) {
-        guard image !== shown, let picture = image.cgImage(forProposedRect: nil, context: nil, hints: nil)
-        else { return }
-        let isFirst = shown == nil
-        shown = image
+    func show(_ assets: CoverAssets) {
+        guard assets.artwork !== shown?.artwork else { return }
+        let previous = shown
+        shown = assets
 
         // A change still under way is cut short: its new cover becomes the old one of this.
         CATransaction.begin()
@@ -400,11 +464,11 @@ final class CoverTransitionView: NSView {
         leaving = []
         current?.removeAllAnimations()
         stage.removeAllAnimations()
-        let incoming = pictureLayer(picture)
+        let incoming = pictureLayer(assets.sharpCG)
         stage.addSublayer(incoming)
         CATransaction.commit()
 
-        guard !isFirst, let outgoing = current, bounds.width > 0 else {
+        guard let previous, let outgoing = current, bounds.width > 0 else {
             current?.removeFromSuperlayer()
             current = incoming
             return
@@ -419,16 +483,12 @@ final class CoverTransitionView: NSView {
             self.leaving.forEach { $0.removeFromSuperlayer() }
             self.leaving = []
         }
-        // Out of focus: the old cover, softly then deeply blurred…
-        if let old = outgoing.contents {
-            for (softness, step) in zip(Self.softness, Self.oldSteps) {
-                addStep(Self.blurred(old as! CGImage, by: softness), below: incoming, step)
-            }
-        }
+        // Out of focus: reuse the outgoing cover's already-computed blurs (0 GPU work here).
+        addStep(previous.blurredSoft, below: incoming, Self.oldSteps[0])
+        addStep(previous.blurredDeep, below: incoming, Self.oldSteps[1])
         // …and back: the new one, deeply then softly blurred, then sharp.
-        for (softness, step) in zip(Self.softness.reversed(), Self.newSteps) {
-            addStep(Self.blurred(picture, by: softness), below: incoming, step)
-        }
+        addStep(assets.blurredDeep, below: incoming, Self.newSteps[0])
+        addStep(assets.blurredSoft, below: incoming, Self.newSteps[1])
         fadeIn(incoming, Self.sharpStep)
 
         let breathe = CAKeyframeAnimation(keyPath: "transform.scale")
@@ -454,13 +514,16 @@ final class CoverTransitionView: NSView {
         layer.frame = bounds
         layer.contents = picture
         layer.contentsGravity = .resizeAspectFill
-        layer.minificationFilter = .trilinear          // covers are far larger than shown
+        layer.isOpaque = true
+        if picture.width > 900 || picture.height > 900 {
+            layer.minificationFilter = .trilinear
+        }
         layer.masksToBounds = true
         return layer
     }
 
-    private static func blurred(_ picture: CGImage, by softness: CGFloat) -> CGImage? {
-        let side: CGFloat = 320                         // it's all blur: small is enough
+    nonisolated static func blurred(_ picture: CGImage, by softness: CGFloat, side: CGFloat = 256) -> CGImage? {
+        guard picture.width > 0, picture.height > 0 else { return nil }
         let small = CIImage(cgImage: picture).transformed(by: CGAffineTransform(
             scaleX: side / CGFloat(picture.width), y: side / CGFloat(picture.height)))
         let soft = small.clampedToExtent().applyingGaussianBlur(sigma: side * softness)

@@ -81,7 +81,10 @@ final class LockScreenPlayer {
     private var isLocked = false
     private var screensAsleep = false
     private var resyncTimer: Timer?
+    private var idleTimer: Timer?
     private var artworkStamp: Date?
+    private var artworkGeneration = 0
+    private var progressGeneration = 0
     private var hideTask: Task<Void, Never>?
     private let wallpaper = LockScreenWallpaper()
 
@@ -124,8 +127,8 @@ final class LockScreenPlayer {
         NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification,
                                                object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
-                guard let self, !self.panels.isEmpty else { return }
-                self.show()
+                guard let self, self.isLocked else { return }
+                self.updateVisibility()
             }
         }
         // Pause panels and progress polling while displays are dark, before the Mac fully sleeps.
@@ -163,9 +166,13 @@ final class LockScreenPlayer {
     }
 
     private func updateResyncTimer() {
-        if isLocked && !screensAsleep {
-            refreshProgress()
-            guard resyncTimer == nil else { return }
+        resyncTimer?.invalidate()
+        resyncTimer = nil
+        idleTimer?.invalidate()
+        idleTimer = nil
+        guard isLocked && !screensAsleep else { return }
+        if poller.activeTrack != nil { refreshProgress() }
+        if model.isPlaying {
             resyncTimer = Timer.scheduledTimer(withTimeInterval: Self.resyncInterval, repeats: true) { [weak self] _ in
                 MainActor.assumeIsolated {
                     self?.refreshProgress()
@@ -174,9 +181,15 @@ final class LockScreenPlayer {
                 }
             }
             resyncTimer?.tolerance = 2
-        } else {
-            resyncTimer?.invalidate()
-            resyncTimer = nil
+        } else if let pausedSince = poller.pausedSince {
+            // While paused, position doesn't advance — schedule a single one-shot timer for
+            // the idle cutoff instead of polling AppleScript every 10 seconds.
+            let remaining = MusicPoller.idleAfter - Date().timeIntervalSince(pausedSince)
+            if remaining > 0 {
+                idleTimer = Timer.scheduledTimer(withTimeInterval: remaining + 1, repeats: false) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.updateVisibility() }
+                }
+            }
         }
     }
 
@@ -187,43 +200,63 @@ final class LockScreenPlayer {
 
     private func trackDidChange(_ info: TrackInfo?) {
         guard let info else {
+            updateResyncTimer()
             updateVisibility()
             return
         }
         let trackChanged = info.title != model.title || info.artist != model.artist || info.album != model.album
+        let playStateChanged = info.isPlaying != model.isPlaying
         model.title     = info.title
         model.artist    = info.artist
         model.album     = info.album
         model.isPlaying = info.isPlaying
         model.source    = info.source
-        loadArtworkIfChanged()
         if trackChanged {
+            progressGeneration += 1
             model.isFavorite = nil
             model.position = 0
+            model.duration = 0
             model.positionDate = Date()
         }
-        if isLocked { refreshProgress() }
+        // Only decode artwork & compute GPU glow while actually locked and awake.
+        if isLocked && !screensAsleep {
+            loadArtworkIfChanged()
+            if playStateChanged || trackChanged || (model.isPlaying != (resyncTimer != nil)) {
+                updateResyncTimer()
+            } else {
+                refreshProgress()
+            }
+        }
         updateVisibility()
     }
 
     private func loadArtworkIfChanged() {
         guard let url = poller.artworkURL,
               let stamp = try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
-              stamp != artworkStamp,
-              let image = NSImage(contentsOf: url) else { return }
-        artworkStamp = stamp
-        withAnimation(.easeInOut(duration: 0.35)) { model.setArtwork(image) }
+              stamp != artworkStamp else { return }
+        artworkGeneration += 1
+        let gen = artworkGeneration
+        Task {
+            let assets = await Task.detached(priority: .userInitiated) {
+                CoverAssets.make(from: url, maxPixelSize: 880)
+            }.value
+            guard gen == self.artworkGeneration, let assets else { return }
+            self.artworkStamp = stamp
+            self.model.setCover(assets)
+        }
     }
 
     private func refreshProgress() {
         let source = model.source
         let symbol = Self.outputDeviceSymbol()
         if symbol != model.outputSymbol { model.outputSymbol = symbol }
+        progressGeneration += 1
+        let gen = progressGeneration
         Task {
             let progress = await Task.detached(priority: .userInitiated) {
                 MusicPoller.fetchProgress(from: source)
             }.value
-            guard let progress else { return }
+            guard gen == self.progressGeneration, let progress else { return }
             model.position     = progress.position
             model.duration     = progress.duration
             model.positionDate = Date()
@@ -240,12 +273,14 @@ final class LockScreenPlayer {
             model.position     = model.elapsed(at: Date())
             model.positionDate = Date()
             model.isPlaying.toggle()
+            updateResyncTimer()
             poller.perform("playpause")
         case .next:
             poller.perform("next track")
         case .previous:
             poller.perform("previous track")
         case .favorite:
+            progressGeneration += 1
             let favorite = !(model.isFavorite ?? false)
             model.isFavorite = favorite
             poller.setFavorite(favorite)
@@ -261,10 +296,11 @@ final class LockScreenPlayer {
         shouldShow ? show() : hide()
 
         // Never while previewing: that would swap the desktop picture of an unlocked Mac.
-        if active, !isPreview, isWallpaperEnabled, let art = largestArtwork() {
-            wallpaper.show(artwork: art)
-        } else {
+        // While displays are asleep, skip rendering new wallpapers without restoring yet.
+        if !active || isPreview || !isWallpaperEnabled {
             wallpaper.restore()
+        } else if shouldShow, let art = largestArtwork() {
+            wallpaper.show(artwork: art)
         }
     }
 
@@ -277,6 +313,8 @@ final class LockScreenPlayer {
 
     private func show() {
         hideTask?.cancel()
+        hideTask = nil
+        loadArtworkIfChanged()
         let screens = NSScreen.screens
         while panels.count > screens.count { tearDown(panels.removeLast()) }
         while panels.count < screens.count { panels.append(makePanel()) }
@@ -291,11 +329,19 @@ final class LockScreenPlayer {
     }
 
     private func hide() {
+        hideTask?.cancel()
+        hideTask = nil
         guard !panels.isEmpty else { return }
+        // Unlocking clears synchronously: the lock-screen space floats over the desktop too.
+        if !isLocked {
+            model.isShown = false
+            panels.forEach(tearDown)
+            panels = []
+            return
+        }
         withAnimation(.smooth(duration: 0.25)) { model.isShown = false }
-        // Unlocking must clear it immediately: the lock-screen space floats over the desktop too.
         hideTask = Task {
-            if isLocked { try? await Task.sleep(nanoseconds: 300_000_000) }
+            try? await Task.sleep(nanoseconds: 300_000_000)
             guard !Task.isCancelled else { return }
             panels.forEach(tearDown)
             panels = []
@@ -425,9 +471,12 @@ private final class LockScreenWallpaper {
         let gen = generation
         saveOriginalsIfNeeded()
 
-        let size = NSScreen.screens.map { CGSize(width: $0.frame.width * $0.backingScaleFactor,
-                                                height: $0.frame.height * $0.backingScaleFactor) }
-            .max { $0.width * $0.height < $1.width * $1.height } ?? CGSize(width: 3456, height: 2234)
+        // Render at 1× point resolution (capped at 2560px): the wallpaper is pure heavy blur +
+        // vignette, so 1× looks identical at 4× less GPU/VRAM/disk work.
+        let rawSize = NSScreen.screens.map { $0.frame.size }
+            .max { $0.width * $0.height < $1.width * $1.height } ?? CGSize(width: 1728, height: 1117)
+        let capScale = min(1, 2560 / max(rawSize.width, rawSize.height, 1))
+        let size = CGSize(width: (rawSize.width * capScale).rounded(), height: (rawSize.height * capScale).rounded())
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         // A fresh name each time: the system caches desktop pictures by URL.
         let dest = folder.appendingPathComponent("cover-\(UUID().uuidString).jpg")
@@ -436,6 +485,7 @@ private final class LockScreenWallpaper {
                 Self.render(cover: url, size: size, to: dest)
             }.value
             guard ok, gen == generation else {
+                if !ok, gen == generation { self.shownStamp = nil }
                 try? FileManager.default.removeItem(at: dest)
                 return
             }
@@ -464,9 +514,13 @@ private final class LockScreenWallpaper {
             guard let path = originals[key] ?? (showsCover ? fallbackPath : nil) else { continue }
             let savedOptions = originals[key] != nil ? originalOptions[key] : fallbackOptions
             let options = Self.decodeOptions(savedOptions)
-            try? NSWorkspace.shared.setDesktopImageURL(URL(fileURLWithPath: path), for: screen, options: options)
-            originals[key] = nil
-            originalOptions[key] = nil
+            do {
+                try NSWorkspace.shared.setDesktopImageURL(URL(fileURLWithPath: path), for: screen, options: options)
+                originals[key] = nil
+                originalOptions[key] = nil
+            } catch {
+                lockLog.error("desktop picture restore failed for \(key, privacy: .public): \(error.localizedDescription, privacy: .public)")
+            }
         }
         // Displays that are off or unplugged right now keep their entry (and the cover they
         // still point at) until they come back.
@@ -551,7 +605,7 @@ private final class LockScreenWallpaper {
     private nonisolated static func render(cover: URL, size: CGSize, to dest: URL) -> Bool {
         guard let image = CoverBackdrop.image(cover: cover, size: size) else { return false }
         guard let space = CGColorSpace(name: CGColorSpace.sRGB) else { return false }
-        let options = [CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String): 0.92]
+        let options = [CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String): 0.85]
         do {
             try CoverBackdrop.context.writeJPEGRepresentation(of: image, to: dest, colorSpace: space, options: options)
             return true
