@@ -271,34 +271,24 @@ struct LockScreenPlayerView: View {
 
     private var controlBar: some View {
         VStack(spacing: 7) {
-            ZStack {
-                VStack(spacing: 2) {
-                    Text(model.title)
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(.white)
-                    Text(model.artist)
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.62))
-                    if !model.album.isEmpty, model.album != model.title {
-                        Text(model.album)
-                            .font(.system(size: 11, weight: .regular))
-                            .foregroundStyle(.white.opacity(0.4))
-                            .padding(.top, 1)
-                    }
-                }
-                .lineLimit(1)
-                .padding(.horizontal, 26)
-                .contentTransition(.opacity)
-                .animation(.easeInOut(duration: 0.25), value: model.title)
-
-                HStack {
-                    Spacer()
-                    WaveformBars(isAnimating: model.isPlaying && model.isShown)
-                        .frame(width: WaveformBarsView.size.width, height: WaveformBarsView.size.height)
-                        .opacity(model.isPlaying ? 0.8 : 0.35)
-                        .animation(.easeInOut(duration: 0.3), value: model.isPlaying)
+            VStack(spacing: 2) {
+                Text(model.title)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(.white)
+                Text(model.artist)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.62))
+                if !model.album.isEmpty, model.album != model.title {
+                    Text(model.album)
+                        .font(.system(size: 11, weight: .regular))
+                        .foregroundStyle(.white.opacity(0.4))
+                        .padding(.top, 1)
                 }
             }
+            .lineLimit(1)
+            .padding(.horizontal, 8)
+            .contentTransition(.opacity)
+            .animation(.easeInOut(duration: 0.25), value: model.title)
 
             ProgressRow(model: model)
 
@@ -530,85 +520,6 @@ private struct DissolvingImage: NSViewRepresentable {
 
     final class Coordinator {
         var shown: NSImage?
-    }
-}
-
-/// Equaliser bars for "now playing". SwiftUI's own symbol effect redraws the view every frame
-/// in the app (~13 % CPU for as long as the lock screen was up); these are Core Animation
-/// animations, which the render server plays on its own — no per-frame work here. Capped at
-/// 30 fps: every frame makes the window server re-blur the glass bar behind them, which cost
-/// ~20 % of its CPU at 60 fps and ~5 % at 30, with no visible difference on bars this small.
-private struct WaveformBars: NSViewRepresentable {
-    let isAnimating: Bool
-
-    func makeNSView(context: Context) -> WaveformBarsView { WaveformBarsView() }
-
-    func updateNSView(_ view: WaveformBarsView, context: Context) {
-        view.setAnimating(isAnimating)
-    }
-}
-
-final class WaveformBarsView: NSView {
-    private static let barWidth: CGFloat = 2
-    private static let gap: CGFloat = 1.5
-    /// Per bar: how long one rise takes and how far into its cycle it starts, so they never
-    /// move in step.
-    private static let rhythm: [(duration: CFTimeInterval, offset: CFTimeInterval)] = [
-        (0.42, 0.00), (0.55, 0.31), (0.36, 0.12), (0.48, 0.40),
-    ]
-    private static let restingScale: CGFloat = 0.3
-    static let size = CGSize(width: CGFloat(rhythm.count) * barWidth + CGFloat(rhythm.count - 1) * gap,
-                             height: 11)
-
-    private var bars: [CALayer] = []
-    private var isAnimating: Bool?
-
-    override init(frame: NSRect) {
-        super.init(frame: frame)
-        wantsLayer = true
-        for _ in Self.rhythm {
-            let bar = CALayer()
-            bar.backgroundColor = NSColor.white.cgColor
-            bar.cornerRadius = Self.barWidth / 2
-            bar.transform = CATransform3DMakeScale(1, Self.restingScale, 1)
-            layer?.addSublayer(bar)
-            bars.append(bar)
-        }
-    }
-
-    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
-
-    override var intrinsicContentSize: NSSize { Self.size }
-
-    override func layout() {
-        super.layout()
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        for (i, bar) in bars.enumerated() {
-            bar.bounds = CGRect(x: 0, y: 0, width: Self.barWidth, height: bounds.height)
-            bar.position = CGPoint(x: CGFloat(i) * (Self.barWidth + Self.gap) + Self.barWidth / 2,
-                                   y: bounds.midY)
-        }
-        CATransaction.commit()
-    }
-
-    func setAnimating(_ animating: Bool) {
-        guard animating != isAnimating else { return }
-        isAnimating = animating
-        for (bar, rhythm) in zip(bars, Self.rhythm) {
-            bar.removeAnimation(forKey: "bounce")
-            guard animating else { continue }
-            let bounce = CABasicAnimation(keyPath: "transform.scale.y")
-            bounce.fromValue = Self.restingScale
-            bounce.toValue = 1
-            bounce.duration = rhythm.duration
-            bounce.timeOffset = rhythm.offset
-            bounce.autoreverses = true
-            bounce.repeatCount = .infinity
-            bounce.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-            bounce.preferredFrameRateRange = CAFrameRateRange(minimum: 24, maximum: 30, preferred: 30)
-            bar.add(bounce, forKey: "bounce")
-        }
     }
 }
 

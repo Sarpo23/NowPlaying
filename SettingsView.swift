@@ -284,7 +284,7 @@ struct SettingsView: View {
                 } header: {
                     Text("While a Song Is Up")
                 } footer: {
-                    Text("The colours behind the cover drift slowly and the cover breathes. Turn it off for a still picture.")
+                    Text("The colours behind the cover drift slowly. Turn it off for a still picture.")
                 }
 
                 Section {

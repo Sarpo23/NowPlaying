@@ -79,6 +79,7 @@ final class LockScreenPlayer {
     /// One per display, in `NSScreen.screens` order.
     private var panels: [NSPanel] = []
     private var isLocked = false
+    private var screensAsleep = false
     private var resyncTimer: Timer?
     private var artworkStamp: Date?
     private var hideTask: Task<Void, Never>?
@@ -127,9 +128,24 @@ final class LockScreenPlayer {
                 self.show()
             }
         }
+        // Pause panels and progress polling while displays are dark, before the Mac fully sleeps.
+        let ws = NSWorkspace.shared.notificationCenter
+        ws.addObserver(forName: NSWorkspace.screensDidSleepNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.setScreensAsleep(true) }
+        }
+        ws.addObserver(forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.setScreensAsleep(false) }
+        }
 
         trackDidChange(poller.current)
         setLocked(isPreview || Self.screenIsLocked())
+    }
+
+    private func setScreensAsleep(_ asleep: Bool) {
+        guard asleep != screensAsleep else { return }
+        screensAsleep = asleep
+        updateResyncTimer()
+        updateVisibility()
     }
 
     private static func screenIsLocked() -> Bool {
@@ -142,9 +158,14 @@ final class LockScreenPlayer {
     private func setLocked(_ locked: Bool) {
         isLocked = locked || isPreview
         if !isLocked { setSaverRunning(false) }
-        if isLocked {
+        updateResyncTimer()
+        updateVisibility()
+    }
+
+    private func updateResyncTimer() {
+        if isLocked && !screensAsleep {
             refreshProgress()
-            resyncTimer?.invalidate()
+            guard resyncTimer == nil else { return }
             resyncTimer = Timer.scheduledTimer(withTimeInterval: Self.resyncInterval, repeats: true) { [weak self] _ in
                 MainActor.assumeIsolated {
                     self?.refreshProgress()
@@ -157,7 +178,6 @@ final class LockScreenPlayer {
             resyncTimer?.invalidate()
             resyncTimer = nil
         }
-        updateVisibility()
     }
 
     private func setSaverRunning(_ running: Bool) {
@@ -235,12 +255,13 @@ final class LockScreenPlayer {
     // MARK: Window
 
     private func updateVisibility() {
-        let shouldShow = isLocked && isEnabled && poller.activeTrack != nil && (isPreview || skyLight != nil)
-        lockLog.notice("visibility: locked \(self.isLocked, privacy: .public) enabled \(self.isEnabled, privacy: .public) track \(self.poller.activeTrack != nil, privacy: .public) skylight \(self.skyLight != nil, privacy: .public) -> show \(shouldShow, privacy: .public)")
+        let active = isLocked && isEnabled && poller.activeTrack != nil && (isPreview || skyLight != nil)
+        let shouldShow = active && !screensAsleep
+        lockLog.notice("visibility: locked \(self.isLocked, privacy: .public) asleep \(self.screensAsleep, privacy: .public) enabled \(self.isEnabled, privacy: .public) track \(self.poller.activeTrack != nil, privacy: .public) skylight \(self.skyLight != nil, privacy: .public) -> show \(shouldShow, privacy: .public)")
         shouldShow ? show() : hide()
 
         // Never while previewing: that would swap the desktop picture of an unlocked Mac.
-        if shouldShow, !isPreview, isWallpaperEnabled, let art = largestArtwork() {
+        if active, !isPreview, isWallpaperEnabled, let art = largestArtwork() {
             wallpaper.show(artwork: art)
         } else {
             wallpaper.restore()
