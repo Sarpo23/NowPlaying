@@ -467,9 +467,9 @@ final class CoverTransitionView: NSView {
         return CoverBackdrop.context.createCGImage(soft, from: small.extent)
     }
 
-    /// A change this short is worth playing smoothly; everything that runs all the time here
-    /// stays at 30 fps or under.
-    private static let frameRate = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
+    /// Capped at 30 fps like every other animation here, avoiding a 60 fps GPU spike on
+    /// cover changes while keeping the focus-pull dissolve smooth.
+    private static let frameRate = CAFrameRateRange(minimum: 20, maximum: 30, preferred: 30)
 
     /// Fades `layer` in over its step; until then it stays invisible.
     private func fadeIn(_ layer: CALayer, _ step: (start: Double, end: Double)) {
