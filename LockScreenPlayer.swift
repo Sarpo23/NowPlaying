@@ -334,7 +334,7 @@ final class LockScreenPlayer {
         while backdropPanels.count < screens.count { backdropPanels.append(makeBackdropPanel()) }
         for (panel, screen) in zip(backdropPanels, screens) {
             panel.setFrame(screen.frame, display: true)
-            panel.contentView?.layer?.contents = backdropImage
+            (panel.contentView as? BackdropView)?.setImage(backdropImage)
             guard !panel.isVisible else { continue }
             panel.orderFrontRegardless()
             backdropSkyLight?.adopt(panel)
@@ -359,11 +359,8 @@ final class LockScreenPlayer {
         panel.isReleasedWhenClosed = false
         panel.hidesOnDeactivate = false
         panel.animationBehavior = .none
-        let view = NSView(frame: .zero)
-        view.wantsLayer = true
-        view.layer?.backgroundColor = NSColor.black.cgColor
-        view.layer?.contentsGravity = .resizeAspectFill
-        view.layer?.contents = backdropImage
+        let view = BackdropView(frame: .zero)
+        view.setImage(backdropImage)
         panel.contentView = view
         return panel
     }
@@ -386,7 +383,7 @@ final class LockScreenPlayer {
             self.backdropArtworkStamp = stamp
             self.backdropImage = image
             for panel in self.backdropPanels {
-                panel.contentView?.layer?.contents = image
+                (panel.contentView as? BackdropView)?.setImage(image)
             }
         }
     }
@@ -700,6 +697,37 @@ private final class LockScreenWallpaper {
             lockLog.error("wallpaper render failed: \(error.localizedDescription, privacy: .public)")
             return false
         }
+    }
+}
+
+/// Draws the cover backdrop in a dedicated sublayer so AppKit's layer-backed redraws never
+/// wipe `layer.contents` back to black when the panel resizes or displays.
+private final class BackdropView: NSView {
+    private let imageLayer = CALayer()
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        layer?.backgroundColor = NSColor.black.cgColor
+        layer?.masksToBounds = true
+        imageLayer.contentsGravity = .resizeAspectFill
+        imageLayer.frame = bounds
+        imageLayer.autoresizingMask = [.layerWidthSizable, .layerHeightSizable]
+        layer?.addSublayer(imageLayer)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    override func layout() {
+        super.layout()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        imageLayer.frame = bounds
+        CATransaction.commit()
+    }
+
+    func setImage(_ image: CGImage?) {
+        imageLayer.contents = image
     }
 }
 
