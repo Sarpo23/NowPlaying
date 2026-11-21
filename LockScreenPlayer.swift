@@ -447,15 +447,21 @@ final class LockScreenPlayer {
     private func position(_ panel: NSPanel, on screen: NSScreen) {
         let size = LockScreenPlayerView.windowSize
         let frame = screen.frame
+        let centerY = frame.minY + frame.height * LockScreenPlayerView.centerFromBottom
+        panel.setFrame(NSRect(x: frame.midX - size.width / 2, y: centerY - size.height / 2,
+                              width: size.width, height: size.height), display: false)
         if let host = panel.contentView as? FirstMouseHostingView<LockScreenPlayerView> {
             let scale = LockScreenPlayerView.fitScale(screenHeight: frame.height)
             if host.rootView.scale != scale {
                 host.rootView = LockScreenPlayerView(model: model, scale: scale) { [weak self] in self?.send($0) }
             }
+            // Lay the card out at its final size and scale right now. Otherwise SwiftUI does it
+            // on the next pass, inside the fade-in animation that `show()` starts, and the card
+            // glided in from the panel's corner while the cover (an AppKit view) was already in
+            // place.
+            host.layoutSubtreeIfNeeded()
         }
-        let centerY = frame.minY + frame.height * LockScreenPlayerView.centerFromBottom
-        panel.setFrame(NSRect(x: frame.midX - size.width / 2, y: centerY - size.height / 2,
-                              width: size.width, height: size.height), display: true)
+        panel.displayIfNeeded()
     }
 
     /// Picks a symbol for the current default output device: its name tells AirPods models
