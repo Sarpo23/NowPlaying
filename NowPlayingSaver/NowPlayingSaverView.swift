@@ -118,19 +118,10 @@ final class NowPlayingSaverView: ScreenSaverView {
         reload()
     }
 
-    private func notifySaverStoppedIfNeeded() {
-        guard !isThumbnail else { return }
-        DistributedNotificationCenter.default().postNotificationName(
-            Notification.Name("samuel.NowPlaying.saverDidStop"),
-            object: nil, userInfo: nil, deliverImmediately: true
-        )
-    }
-
     override func stopAnimation() {
         super.stopAnimation()
         pausedForSleep = false
         pauseAll()
-        notifySaverStoppedIfNeeded()
     }
 
     override func animateOneFrame() {
@@ -144,7 +135,6 @@ final class NowPlayingSaverView: ScreenSaverView {
         guard let window else {
             pausedForSleep = false
             pauseAll()
-            notifySaverStoppedIfNeeded()
             return
         }
         guard let screen = window.screen, screen != state.screen else { return }
