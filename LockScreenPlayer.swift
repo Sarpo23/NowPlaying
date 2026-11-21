@@ -24,12 +24,14 @@ private final class SkyLightSpace {
     /// kSLSSpaceAbsoluteLevelNotificationCenterAtScreenLock: where the system's own lock-screen
     /// notifications live — just above the lock screen itself (300), and still clickable.
     private static let lockScreenLevel: Int32 = 400
+    /// Just below the lock-screen UI itself (300) so the clock and password prompt stay above.
+    static let lockScreenBackdropLevel: Int32 = 299
 
     private let connection: Int32
     private let space: UInt64
     private let addWindows: AddWindowsAndRemoveFromSpaces
 
-    init?() {
+    init?(level: Int32 = lockScreenLevel) {
         guard let lib = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_LAZY)
         else { return nil }
         func symbol<T>(_ name: String, as _: T.Type) -> T? {
@@ -47,9 +49,9 @@ private final class SkyLightSpace {
         connection = mainConnection()
         space = create(connection, 1, 0)
         addWindows = add
-        let levelErr = setLevel(connection, space, Self.lockScreenLevel)
+        let levelErr = setLevel(connection, space, level)
         let showErr = show(connection, [NSNumber(value: space)] as CFArray)
-        lockLog.notice("SkyLight space \(self.space, privacy: .public) on connection \(self.connection, privacy: .public) (setLevel \(levelErr, privacy: .public), show \(showErr, privacy: .public))")
+        lockLog.notice("SkyLight space \(self.space, privacy: .public) level \(level, privacy: .public) on connection \(self.connection, privacy: .public) (setLevel \(levelErr, privacy: .public), show \(showErr, privacy: .public))")
     }
 
     /// Moves `window` onto the lock-screen space. The window must already be ordered in (it
@@ -76,14 +78,20 @@ final class LockScreenPlayer {
     private let poller: MusicPoller
     private let model = LockScreenModel()
     private lazy var skyLight = SkyLightSpace()
+    private lazy var backdropSkyLight = SkyLightSpace(level: SkyLightSpace.lockScreenBackdropLevel)
     /// One per display, in `NSScreen.screens` order.
     private var panels: [NSPanel] = []
+    private var backdropPanels: [NSPanel] = []
     private var isLocked = false
     private var screensAsleep = false
+    private var saverWasActiveWhileLocked = false
     private var resyncTimer: Timer?
     private var idleTimer: Timer?
     private var artworkStamp: Date?
+    private var backdropArtworkStamp: Date?
     private var artworkGeneration = 0
+    private var backdropGeneration = 0
+    private var backdropImage: CGImage?
     private var progressGeneration = 0
     private var hideTask: Task<Void, Never>?
     private let wallpaper = LockScreenWallpaper()
@@ -118,7 +126,7 @@ final class LockScreenPlayer {
         dnc.addObserver(forName: Notification.Name("com.apple.screensaver.didstart"), object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.setSaverRunning(true) }
         }
-        for name in ["com.apple.screensaver.willstop", "com.apple.screensaver.didstop"] {
+        for name in ["com.apple.screensaver.willstop", "com.apple.screensaver.didstop", "samuel.NowPlaying.saverDidStop"] {
             dnc.addObserver(forName: Notification.Name(name), object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.setSaverRunning(false) }
             }
@@ -160,7 +168,10 @@ final class LockScreenPlayer {
 
     private func setLocked(_ locked: Bool) {
         isLocked = locked || isPreview
-        if !isLocked { setSaverRunning(false) }
+        if !isLocked {
+            saverWasActiveWhileLocked = false
+            setSaverRunning(false)
+        }
         updateResyncTimer()
         updateVisibility()
     }
@@ -194,8 +205,10 @@ final class LockScreenPlayer {
     }
 
     private func setSaverRunning(_ running: Bool) {
+        if running && isLocked { saverWasActiveWhileLocked = true }
         guard running != model.hidesControls else { return }
         withAnimation(.smooth(duration: 0.4)) { model.hidesControls = running }
+        updateVisibility()
     }
 
     private func trackDidChange(_ info: TrackInfo?) {
@@ -295,12 +308,81 @@ final class LockScreenPlayer {
         lockLog.notice("visibility: locked \(self.isLocked, privacy: .public) asleep \(self.screensAsleep, privacy: .public) enabled \(self.isEnabled, privacy: .public) track \(self.poller.activeTrack != nil, privacy: .public) skylight \(self.skyLight != nil, privacy: .public) -> show \(shouldShow, privacy: .public)")
         shouldShow ? show() : hide()
 
+        // When macOS exits the screen saver on lid open into the Lock Screen without changing
+        // the system wallpaper, keep the cover backdrop visible underneath the lock UI.
+        let showBackdrop = shouldShow && saverWasActiveWhileLocked && !model.hidesControls && !isWallpaperEnabled && !isPreview && backdropSkyLight != nil
+        showBackdrop ? showBackdrops() : hideBackdrops()
+
         // Never while previewing: that would swap the desktop picture of an unlocked Mac.
         // While displays are asleep, skip rendering new wallpapers without restoring yet.
         if !active || isPreview || !isWallpaperEnabled {
             wallpaper.restore()
         } else if shouldShow, let art = largestArtwork() {
             wallpaper.show(artwork: art)
+        }
+    }
+
+    private func showBackdrops() {
+        loadBackdropIfChanged()
+        let screens = NSScreen.screens
+        while backdropPanels.count > screens.count { tearDown(backdropPanels.removeLast()) }
+        while backdropPanels.count < screens.count { backdropPanels.append(makeBackdropPanel()) }
+        for (panel, screen) in zip(backdropPanels, screens) {
+            panel.setFrame(screen.frame, display: true)
+            panel.contentView?.layer?.contents = backdropImage
+            guard !panel.isVisible else { continue }
+            panel.orderFrontRegardless()
+            backdropSkyLight?.adopt(panel)
+        }
+    }
+
+    private func hideBackdrops() {
+        guard !backdropPanels.isEmpty else { return }
+        backdropPanels.forEach(tearDown)
+        backdropPanels = []
+    }
+
+    private func makeBackdropPanel() -> NSPanel {
+        let panel = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
+                            backing: .buffered, defer: false)
+        panel.isOpaque = true
+        panel.backgroundColor = .black
+        panel.hasShadow = false
+        panel.ignoresMouseEvents = true
+        panel.level = .screenSaver
+        panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenAuxiliary]
+        panel.isReleasedWhenClosed = false
+        panel.hidesOnDeactivate = false
+        panel.animationBehavior = .none
+        let view = NSView(frame: .zero)
+        view.wantsLayer = true
+        view.layer?.backgroundColor = NSColor.black.cgColor
+        view.layer?.contentsGravity = .resizeAspectFill
+        view.layer?.contents = backdropImage
+        panel.contentView = view
+        return panel
+    }
+
+    private func loadBackdropIfChanged() {
+        guard let url = largestArtwork(),
+              let stamp = try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
+              stamp != backdropArtworkStamp else { return }
+        let targetSize = NSScreen.main.map {
+            CGSize(width: $0.frame.width * $0.backingScaleFactor, height: $0.frame.height * $0.backingScaleFactor)
+        } ?? CGSize(width: 2880, height: 1800)
+        backdropGeneration += 1
+        let gen = backdropGeneration
+        Task {
+            let image: CGImage? = await Task.detached(priority: .userInitiated) {
+                guard let ci = CoverBackdrop.image(cover: url, size: targetSize) else { return nil }
+                return CoverBackdrop.context.createCGImage(ci, from: ci.extent)
+            }.value
+            guard gen == self.backdropGeneration, let image else { return }
+            self.backdropArtworkStamp = stamp
+            self.backdropImage = image
+            for panel in self.backdropPanels {
+                panel.contentView?.layer?.contents = image
+            }
         }
     }
 
