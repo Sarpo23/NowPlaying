@@ -310,7 +310,7 @@ final class LockScreenPlayer {
 
         // When macOS exits the screen saver on lid open into the Lock Screen without changing
         // the system wallpaper, keep the cover backdrop visible underneath the lock UI.
-        let showBackdrop = shouldShow && saverWasActiveWhileLocked && !model.hidesControls && !isWallpaperEnabled && !isPreview && backdropSkyLight != nil
+        let showBackdrop = shouldShow && saverWasActiveWhileLocked && !isWallpaperEnabled && !isPreview && backdropSkyLight != nil
         showBackdrop ? showBackdrops() : hideBackdrops()
 
         // Never while previewing: that would swap the desktop picture of an unlocked Mac.
