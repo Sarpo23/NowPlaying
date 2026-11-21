@@ -167,9 +167,10 @@ final class LockScreenPlayer {
     // MARK: State
 
     private func setLocked(_ locked: Bool) {
+        let wasLocked = isLocked
         isLocked = locked || isPreview
         if !isLocked {
-            saverWasActiveWhileLocked = false
+            if wasLocked { saverWasActiveWhileLocked = false }
             setSaverRunning(false)
         }
         updateResyncTimer()
@@ -205,7 +206,10 @@ final class LockScreenPlayer {
     }
 
     private func setSaverRunning(_ running: Bool) {
-        if running && isLocked { saverWasActiveWhileLocked = true }
+        if running {
+            saverWasActiveWhileLocked = true
+            loadBackdropIfChanged()
+        }
         guard running != model.hidesControls else { return }
         withAnimation(.smooth(duration: 0.4)) { model.hidesControls = running }
         updateVisibility()
@@ -310,7 +314,8 @@ final class LockScreenPlayer {
 
         // When macOS exits the screen saver on lid open into the Lock Screen without changing
         // the system wallpaper, keep the cover backdrop visible underneath the lock UI.
-        let showBackdrop = shouldShow && saverWasActiveWhileLocked && !isWallpaperEnabled && !isPreview && backdropSkyLight != nil
+        let showBackdrop = shouldShow && saverWasActiveWhileLocked && !model.hidesControls && !isWallpaperEnabled && !isPreview && backdropSkyLight != nil
+        lockLog.notice("backdrop: saverWasActive \(self.saverWasActiveWhileLocked, privacy: .public) hidesControls \(self.model.hidesControls, privacy: .public) -> showBackdrop \(showBackdrop, privacy: .public)")
         showBackdrop ? showBackdrops() : hideBackdrops()
 
         // Never while previewing: that would swap the desktop picture of an unlocked Mac.
