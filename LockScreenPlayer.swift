@@ -24,8 +24,9 @@ private final class SkyLightSpace {
     /// kSLSSpaceAbsoluteLevelNotificationCenterAtScreenLock: where the system's own lock-screen
     /// notifications live — just above the lock screen itself (300), and still clickable.
     private static let lockScreenLevel: Int32 = 400
-    /// Just below the lock-screen UI itself (300) so the clock and password prompt stay above.
-    static let lockScreenBackdropLevel: Int32 = 299
+    /// kSLSSpaceAbsoluteLevelScreenLock: spaces below 300 are hidden while locked, so the
+    /// backdrop must live at 300 with a low window level (.floating) below the clock/login UI.
+    static let lockScreenBackdropLevel: Int32 = 300
 
     private let connection: Int32
     private let space: UInt64
@@ -354,7 +355,7 @@ final class LockScreenPlayer {
         panel.backgroundColor = .black
         panel.hasShadow = false
         panel.ignoresMouseEvents = true
-        panel.level = .screenSaver
+        panel.level = .floating
         panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenAuxiliary]
         panel.isReleasedWhenClosed = false
         panel.hidesOnDeactivate = false
@@ -382,6 +383,7 @@ final class LockScreenPlayer {
             guard gen == self.backdropGeneration, let image else { return }
             self.backdropArtworkStamp = stamp
             self.backdropImage = image
+            lockLog.notice("backdrop rendered \(image.width, privacy: .public)x\(image.height, privacy: .public)")
             for panel in self.backdropPanels {
                 (panel.contentView as? BackdropView)?.setImage(image)
             }
