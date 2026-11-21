@@ -92,6 +92,9 @@ final class LockScreenPlayer {
     private var resyncTimer: Timer?
     private var idleTimer: Timer?
     private var artworkStamp: Date?
+    /// A cover that couldn't be decoded, so it isn't retried (or waited for) on every show.
+    private var failedArtworkStamp: Date?
+    private var waitingForArtwork = false
     private var artworkGeneration = 0
     private var progressGeneration = 0
     private var hideTask: Task<Void, Never>?
@@ -298,20 +301,30 @@ final class LockScreenPlayer {
         updateVisibility()
     }
 
-    private func loadArtworkIfChanged() {
+    /// Starts decoding the current cover if it isn't the one on the card yet. Returns false
+    /// when there's nothing to load. `completion` runs once the load is over, whatever came of it.
+    @discardableResult
+    private func loadArtworkIfChanged(completion: (() -> Void)? = nil) -> Bool {
         guard let url = poller.artworkURL,
               let stamp = try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
-              stamp != artworkStamp else { return }
+              stamp != artworkStamp, stamp != failedArtworkStamp else { return false }
         artworkGeneration += 1
         let gen = artworkGeneration
         Task {
             let assets = await Task.detached(priority: .userInitiated) {
                 CoverAssets.make(from: url, maxPixelSize: 880)
             }.value
-            guard gen == self.artworkGeneration, let assets else { return }
-            self.artworkStamp = stamp
-            self.model.setCover(assets)
+            if gen == self.artworkGeneration {
+                if let assets {
+                    self.artworkStamp = stamp
+                    self.model.setCover(assets)
+                } else {
+                    self.failedArtworkStamp = stamp
+                }
+            }
+            completion?()
         }
+        return true
     }
 
     private func refreshProgress() {
@@ -384,7 +397,22 @@ final class LockScreenPlayer {
     private func show() {
         hideTask?.cancel()
         hideTask = nil
-        loadArtworkIfChanged()
+        // Covers aren't decoded while unlocked (to save power), so a song picked since the last
+        // lock still has the old cover here. Wait for the new one before the card first appears
+        // instead of showing the old song's cover and switching a moment later.
+        if panels.isEmpty, !model.isShown {
+            if waitingForArtwork { return }
+            if loadArtworkIfChanged(completion: { [weak self] in
+                guard let self else { return }
+                self.waitingForArtwork = false
+                self.updateVisibility()
+            }) {
+                waitingForArtwork = true
+                return
+            }
+        } else {
+            loadArtworkIfChanged()
+        }
         let screens = NSScreen.screens
         while panels.count > screens.count { tearDown(panels.removeLast()) }
         while panels.count < screens.count { panels.append(makePanel()) }
