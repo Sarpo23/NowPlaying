@@ -155,6 +155,11 @@ final class LockScreenPlayer {
         guard asleep != screensAsleep else { return }
         screensAsleep = asleep
         if !asleep && isLocked && !Self.hasExternalDisplay() { plainLockScreenUntilUnlock = true }
+        // Nothing to watch while the displays are dark; waking resets the controls anyway.
+        if asleep {
+            saverWatchTimer?.invalidate()
+            saverWatchTimer = nil
+        }
         // Waking (lid opened, display woken) lands on the regular lock screen, not the saver —
         // and macOS doesn't say the saver ended until the Mac unlocks.
         if !asleep && model.hidesControls { setSaverRunning(false) }
@@ -528,9 +533,21 @@ private final class LockScreenWallpaper {
     /// saved path can be stale — on 21 Nov the ASUS picture had moved from "Fondo F-22" to
     /// "Fondos de pantalla" and the cover stayed up. Looks for a file with the same name in
     /// ~/Pictures before giving up.
-    private nonisolated static func resolve(_ path: String) -> String? {
+    /// Results of earlier searches for missing files (nil = not found), so a picture that lives
+    /// outside ~/Pictures doesn't cost a folder walk on every song change.
+    private static var resolvedMissing: [String: String?] = [:]
+
+    private static func resolve(_ path: String) -> String? {
         let fm = FileManager.default
         if fm.fileExists(atPath: path) { return path }
+        if let cached = resolvedMissing[path], cached.map({ fm.fileExists(atPath: $0) }) ?? true { return cached }
+        let found = search(for: path)
+        resolvedMissing[path] = found
+        return found
+    }
+
+    private static func search(for path: String) -> String? {
+        let fm = FileManager.default
         let name = (path as NSString).lastPathComponent
         let pictures = fm.homeDirectoryForCurrentUser.appendingPathComponent("Pictures", isDirectory: true)
         guard let walker = fm.enumerator(at: pictures, includingPropertiesForKeys: nil,
