@@ -114,6 +114,8 @@ final class NowPlayingSaverView: ScreenSaverView {
         pausedForSleep = false
         isActive = true
         model.isShown = true
+        backdrop.setMotionEnabled(motionEnabled)
+        wall.setMotionEnabled(motionEnabled)
         stateStamp = nil
         reload()
     }
@@ -129,7 +131,9 @@ final class NowPlayingSaverView: ScreenSaverView {
     override func stopAnimation() {
         super.stopAnimation()
         pausedForSleep = false
-        pauseAll()
+        // Freeze on the current cover colours (0% CPU/GPU, timers stopped) instead of fading
+        // to black, since macOS keeps the stopped ScreenSaverView on screen behind the Lock UI.
+        pauseForSleep()
         notifySaverStoppedIfNeeded()
     }
 
