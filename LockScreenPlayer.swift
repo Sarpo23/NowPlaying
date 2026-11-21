@@ -232,6 +232,8 @@ final class LockScreenPlayer {
     private func setSaverRunning(_ running: Bool) {
         if running {
             lastSaverStart = Date()
+            // The saver shows this (paused) song, so the play key should resume it.
+            if poller.activeTrack != nil { poller.claimMediaKeys() }
             if isLocked && !lockInvolvedSaver {
                 lockInvolvedSaver = true
                 updateVisibility()

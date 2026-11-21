@@ -286,6 +286,29 @@ class MusicPoller: NSObject {
         executeAppleScript("tell application \"\(lastSource.rawValue)\" to \(action)")
     }
 
+    /// The keyboard's play key goes to whichever app played last (say, a paused YouTube video
+    /// in Chrome), not to the song the saver and lock screen are showing. Playing and pausing
+    /// the shown player for a moment — muted, and back at the same spot — makes it the system's
+    /// Now Playing app again, so the play key resumes that song.
+    func claimMediaKeys() {
+        guard let info = current, !info.isPlaying, Self.isRunning(lastSource) else { return }
+        let script = """
+        tell application "\(lastSource.rawValue)"
+            set savedVolume to sound volume
+            set savedPosition to player position
+            try
+                set sound volume to 0
+                play
+                delay 0.3
+                pause
+                set player position to savedPosition
+            end try
+            set sound volume to savedVolume
+        end tell
+        """
+        executeAppleScript(script)
+    }
+
     // MARK: Polling
 
     /// Reads the player state once and pushes any change to the widget. Calls that arrive
