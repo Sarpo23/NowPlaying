@@ -80,6 +80,7 @@ final class LockScreenPlayer {
     private var panels: [NSPanel] = []
     private var isLocked = false
     private var screensAsleep = false
+    private var saverDismissedWhileLocked = false
     private var resyncTimer: Timer?
     private var idleTimer: Timer?
     private var artworkStamp: Date?
@@ -118,7 +119,7 @@ final class LockScreenPlayer {
         dnc.addObserver(forName: Notification.Name("com.apple.screensaver.didstart"), object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.setSaverRunning(true) }
         }
-        for name in ["com.apple.screensaver.willstop", "com.apple.screensaver.didstop"] {
+        for name in ["com.apple.screensaver.willstop", "com.apple.screensaver.didstop", "samuel.NowPlaying.saverDidStop"] {
             dnc.addObserver(forName: Notification.Name(name), object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.setSaverRunning(false) }
             }
@@ -160,7 +161,10 @@ final class LockScreenPlayer {
 
     private func setLocked(_ locked: Bool) {
         isLocked = locked || isPreview
-        if !isLocked { setSaverRunning(false) }
+        if !isLocked {
+            saverDismissedWhileLocked = false
+            setSaverRunning(false)
+        }
         updateResyncTimer()
         updateVisibility()
     }
@@ -194,8 +198,14 @@ final class LockScreenPlayer {
     }
 
     private func setSaverRunning(_ running: Bool) {
+        if running {
+            saverDismissedWhileLocked = false
+        } else if isLocked && model.hidesControls {
+            saverDismissedWhileLocked = true
+        }
         guard running != model.hidesControls else { return }
         withAnimation(.smooth(duration: 0.4)) { model.hidesControls = running }
+        updateVisibility()
     }
 
     private func trackDidChange(_ info: TrackInfo?) {
@@ -290,9 +300,9 @@ final class LockScreenPlayer {
     // MARK: Window
 
     private func updateVisibility() {
-        let active = isLocked && isEnabled && poller.activeTrack != nil && (isPreview || skyLight != nil)
+        let active = isLocked && isEnabled && !saverDismissedWhileLocked && poller.activeTrack != nil && (isPreview || skyLight != nil)
         let shouldShow = active && !screensAsleep
-        lockLog.notice("visibility: locked \(self.isLocked, privacy: .public) asleep \(self.screensAsleep, privacy: .public) enabled \(self.isEnabled, privacy: .public) track \(self.poller.activeTrack != nil, privacy: .public) skylight \(self.skyLight != nil, privacy: .public) -> show \(shouldShow, privacy: .public)")
+        lockLog.notice("visibility: locked \(self.isLocked, privacy: .public) asleep \(self.screensAsleep, privacy: .public) dismissed \(self.saverDismissedWhileLocked, privacy: .public) enabled \(self.isEnabled, privacy: .public) track \(self.poller.activeTrack != nil, privacy: .public) skylight \(self.skyLight != nil, privacy: .public) -> show \(shouldShow, privacy: .public)")
         shouldShow ? show() : hide()
 
         // Never while previewing: that would swap the desktop picture of an unlocked Mac.
