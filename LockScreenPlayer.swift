@@ -80,12 +80,19 @@ final class LockScreenPlayer {
     private var panels: [NSPanel] = []
     private var isLocked = false
     private var screensAsleep = false
+    /// Set when the MacBook, with no monitor attached, wakes up locked (lid opened after the
+    /// saver): the user wants the plain lock screen there — their own desktop picture, no
+    /// card, no cover — until unlock.
+    private var plainLockScreenUntilUnlock = false
     private var resyncTimer: Timer?
     private var idleTimer: Timer?
     private var artworkStamp: Date?
     private var artworkGeneration = 0
     private var progressGeneration = 0
     private var hideTask: Task<Void, Never>?
+    /// While the saver is up: when it started, and a light watch for the input that dismisses it.
+    private var saverStartedAt: Date?
+    private var saverWatchTimer: Timer?
     private let wallpaper = LockScreenWallpaper()
 
     /// Launch with `-lockScreenPreview YES` to show the card on the desktop for design work.
@@ -147,8 +154,20 @@ final class LockScreenPlayer {
     private func setScreensAsleep(_ asleep: Bool) {
         guard asleep != screensAsleep else { return }
         screensAsleep = asleep
+        if !asleep && isLocked && !Self.hasExternalDisplay() { plainLockScreenUntilUnlock = true }
+        // Waking (lid opened, display woken) lands on the regular lock screen, not the saver —
+        // and macOS doesn't say the saver ended until the Mac unlocks.
+        if !asleep && model.hidesControls { setSaverRunning(false) }
         updateResyncTimer()
         updateVisibility()
+    }
+
+    private static func hasExternalDisplay() -> Bool {
+        NSScreen.screens.contains { screen in
+            guard let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber
+            else { return false }
+            return CGDisplayIsBuiltin(number.uint32Value) == 0
+        }
     }
 
     private static func screenIsLocked() -> Bool {
@@ -160,6 +179,7 @@ final class LockScreenPlayer {
 
     private func setLocked(_ locked: Bool) {
         isLocked = locked || isPreview
+        if !isLocked { plainLockScreenUntilUnlock = false }
         if !isLocked { setSaverRunning(false) }
         updateResyncTimer()
         updateVisibility()
@@ -194,8 +214,31 @@ final class LockScreenPlayer {
     }
 
     private func setSaverRunning(_ running: Bool) {
+        saverWatchTimer?.invalidate()
+        saverWatchTimer = nil
+        saverStartedAt = running ? Date() : nil
+        if running { watchForSaverDismissal() }
         guard running != model.hidesControls else { return }
+        lockLog.notice("saver running \(running, privacy: .public) -> controls \(running ? "hidden" : "shown", privacy: .public)")
         withAnimation(.smooth(duration: 0.4)) { model.hidesControls = running }
+    }
+
+    /// While locked, macOS posts "saver stopped" only at unlock, so a mouse move or key press
+    /// that brings up the password field would leave the card without its buttons. Any input
+    /// after the saver started (past a short grace for the lock shortcut itself) means it's gone.
+    private func watchForSaverDismissal() {
+        let timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, let started = self.saverStartedAt else { return }
+                let sinceStart = Date().timeIntervalSince(started)
+                guard sinceStart > 2 else { return }
+                let sinceInput = CGEventSource.secondsSinceLastEventType(
+                    .combinedSessionState, eventType: CGEventType(rawValue: ~0)!)
+                if sinceInput < sinceStart - 2 { self.setSaverRunning(false) }
+            }
+        }
+        timer.tolerance = 0.2
+        saverWatchTimer = timer
     }
 
     private func trackDidChange(_ info: TrackInfo?) {
@@ -290,7 +333,8 @@ final class LockScreenPlayer {
     // MARK: Window
 
     private func updateVisibility() {
-        let active = isLocked && isEnabled && poller.activeTrack != nil && (isPreview || skyLight != nil)
+        let active = isLocked && isEnabled && !plainLockScreenUntilUnlock && poller.activeTrack != nil
+            && (isPreview || skyLight != nil)
         let shouldShow = active && !screensAsleep
         lockLog.notice("visibility: locked \(self.isLocked, privacy: .public) asleep \(self.screensAsleep, privacy: .public) enabled \(self.isEnabled, privacy: .public) track \(self.poller.activeTrack != nil, privacy: .public) skylight \(self.skyLight != nil, privacy: .public) -> show \(shouldShow, privacy: .public)")
         shouldShow ? show() : hide()
@@ -434,6 +478,10 @@ final class LockScreenPlayer {
 private final class LockScreenWallpaper {
     private static let originalsKey = "lockScreenWallpaperOriginals"
     private static let originalOptionsKey = "lockScreenWallpaperOriginalOptions"
+    /// The user's own picture per display, kept for good (never cleared on restore): a Space
+    /// that wasn't on screen at unlock can still be put back whenever it shows up again.
+    private static let lastKnownKey = "lockScreenWallpaperLastKnown"
+    private static let lastKnownOptionsKey = "lockScreenWallpaperLastKnownOptions"
     private static let fillOptions: [NSWorkspace.DesktopImageOptionKey: Any] = [
         .imageScaling: NSImageScaling.scaleProportionallyUpOrDown.rawValue,
         .allowClipping: true,
@@ -456,11 +504,80 @@ private final class LockScreenWallpaper {
             forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated {
-                guard let self, self.shownStamp == nil,
-                      UserDefaults.standard.dictionary(forKey: Self.originalsKey) != nil else { return }
-                self.restore()
+                guard let self, self.shownStamp == nil else { return }
+                if UserDefaults.standard.dictionary(forKey: Self.originalsKey) != nil { self.restore() }
+                self.repairStuckCovers()
             }
         }
+        // Each Space has its own desktop picture and setting one only reaches the Space on
+        // screen. If a Space still shows a cover once it comes up (it was the 19 Nov bug: the
+        // ASUS stayed on a cover), put the user's picture back right there.
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.shownStamp == nil else { return }
+                self.repairStuckCovers()
+            }
+        }
+        if !Self.screenIsLocked() { rememberUserPictures() }
+        repairStuckCovers()
+    }
+
+    /// macOS keeps showing a desktop picture whose file was moved (from its own cache), so the
+    /// saved path can be stale — on 21 Nov the ASUS picture had moved from "Fondo F-22" to
+    /// "Fondos de pantalla" and the cover stayed up. Looks for a file with the same name in
+    /// ~/Pictures before giving up.
+    private nonisolated static func resolve(_ path: String) -> String? {
+        let fm = FileManager.default
+        if fm.fileExists(atPath: path) { return path }
+        let name = (path as NSString).lastPathComponent
+        let pictures = fm.homeDirectoryForCurrentUser.appendingPathComponent("Pictures", isDirectory: true)
+        guard let walker = fm.enumerator(at: pictures, includingPropertiesForKeys: nil,
+                                         options: [.skipsHiddenFiles, .skipsPackageDescendants]) else { return nil }
+        for case let url as URL in walker where url.lastPathComponent == name {
+            lockLog.notice("found moved picture \(name, privacy: .public) at \(url.path, privacy: .public)")
+            return url.path
+        }
+        return nil
+    }
+
+    /// Any saved picture that still exists — better on a display than a leftover cover.
+    private static func anyExisting(_ paths: [String: String]) -> String? {
+        for key in paths.keys.sorted() {
+            if let p = paths[key].flatMap(resolve) { return p }
+        }
+        return nil
+    }
+
+    /// Puts the user's picture back on any display whose current Space still shows a cover
+    /// while the Mac is unlocked.
+    private func repairStuckCovers() {
+        guard !LockScreenWallpaper.screenIsLocked() else { return }
+        let lastKnown = UserDefaults.standard.dictionary(forKey: Self.lastKnownKey) as? [String: String] ?? [:]
+        let lastOptions = UserDefaults.standard.dictionary(forKey: Self.lastKnownOptionsKey) as? [String: [String: Any]] ?? [:]
+        let fallbackKey = lastKnown.keys.sorted().first
+        for screen in NSScreen.screens {
+            guard NSWorkspace.shared.desktopImageURL(for: screen)?.path.hasPrefix(folder.path) == true else { continue }
+            let key = Self.key(for: screen)
+            let useKey = lastKnown[key] != nil ? key : fallbackKey
+            guard let path = useKey.flatMap({ lastKnown[$0] }).flatMap(Self.resolve) ?? Self.anyExisting(lastKnown) else {
+                lockLog.error("cover stuck on \(key, privacy: .public) but no saved picture to put back")
+                continue
+            }
+            do {
+                try NSWorkspace.shared.setDesktopImageURL(URL(fileURLWithPath: path), for: screen,
+                                                         options: Self.decodeOptions(useKey.flatMap { lastOptions[$0] }))
+                lockLog.notice("repaired stuck cover on \(key, privacy: .public)")
+            } catch {
+                lockLog.error("repair failed for \(key, privacy: .public): \(error.localizedDescription, privacy: .public)")
+            }
+        }
+    }
+
+    private static func screenIsLocked() -> Bool {
+        let session = CGSessionCopyCurrentDictionary() as? [String: Any]
+        return session?["CGSSessionScreenIsLocked"] as? Bool ?? false
     }
 
     func show(artwork url: URL) {
@@ -511,7 +628,15 @@ private final class LockScreenWallpaper {
             let showsCover = NSWorkspace.shared.desktopImageURL(for: screen)?.path.hasPrefix(folder.path) ?? false
             // A display without a saved picture (plugged in while locked) only gets one if it's
             // showing a cover, so it never ends up pointing at a deleted file.
-            guard let path = originals[key] ?? (showsCover ? fallbackPath : nil) else { continue }
+            guard let saved = originals[key] ?? (showsCover ? fallbackPath : nil) else { continue }
+            // A moved file is looked up by name; failing that, a display showing a cover gets
+            // another saved picture instead of keeping the cover for good.
+            guard let path = Self.resolve(saved) ?? (showsCover ? Self.anyExisting(originals) : nil) else {
+                lockLog.error("saved picture for \(key, privacy: .public) is gone: \(saved, privacy: .public)")
+                originals[key] = nil
+                originalOptions[key] = nil
+                continue
+            }
             let savedOptions = originals[key] != nil ? originalOptions[key] : fallbackOptions
             let options = Self.decodeOptions(savedOptions)
             do {
@@ -533,24 +658,45 @@ private final class LockScreenWallpaper {
             UserDefaults.standard.set(originalOptions, forKey: Self.originalOptionsKey)
         }
         lockLog.notice("desktop picture restored (\(originals.count, privacy: .public) display(s) pending)")
+        // The unlock animation can still be settling; check again once it has.
+        Task {
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            guard shownStamp == nil else { return }
+            repairStuckCovers()
+        }
     }
 
     private func saveOriginalsIfNeeded() {
         // Merged into what's saved: a display still pending from an earlier lock keeps its entry.
         var originals = UserDefaults.standard.dictionary(forKey: Self.originalsKey) as? [String: String] ?? [:]
         var originalOptions = UserDefaults.standard.dictionary(forKey: Self.originalOptionsKey) as? [String: [String: Any]] ?? [:]
+        rememberUserPictures()
         for screen in NSScreen.screens {
             let key = Self.key(for: screen)
             guard originals[key] == nil,
                   let url = NSWorkspace.shared.desktopImageURL(for: screen),
                   !url.path.hasPrefix(folder.path) else { continue }
-            originals[key] = url.path
+            originals[key] = Self.resolve(url.path) ?? url.path
             if let opts = NSWorkspace.shared.desktopImageOptions(for: screen) {
                 originalOptions[key] = Self.encodeOptions(opts)
             }
         }
         UserDefaults.standard.set(originals, forKey: Self.originalsKey)
         UserDefaults.standard.set(originalOptions, forKey: Self.originalOptionsKey)
+    }
+
+    /// Records each display's current picture as the user's own, unless it's one of our covers.
+    private func rememberUserPictures() {
+        var lastKnown = UserDefaults.standard.dictionary(forKey: Self.lastKnownKey) as? [String: String] ?? [:]
+        var lastOptions = UserDefaults.standard.dictionary(forKey: Self.lastKnownOptionsKey) as? [String: [String: Any]] ?? [:]
+        for screen in NSScreen.screens {
+            guard let url = NSWorkspace.shared.desktopImageURL(for: screen), !url.path.hasPrefix(folder.path) else { continue }
+            let key = Self.key(for: screen)
+            lastKnown[key] = Self.resolve(url.path) ?? url.path
+            lastOptions[key] = NSWorkspace.shared.desktopImageOptions(for: screen).map(Self.encodeOptions)
+        }
+        UserDefaults.standard.set(lastKnown, forKey: Self.lastKnownKey)
+        UserDefaults.standard.set(lastOptions, forKey: Self.lastKnownOptionsKey)
     }
 
     private static func encodeOptions(_ options: [NSWorkspace.DesktopImageOptionKey: Any]) -> [String: Any] {
