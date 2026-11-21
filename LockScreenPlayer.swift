@@ -426,6 +426,12 @@ final class LockScreenPlayer {
     private func position(_ panel: NSPanel, on screen: NSScreen) {
         let size = LockScreenPlayerView.windowSize
         let frame = screen.frame
+        if let host = panel.contentView as? FirstMouseHostingView<LockScreenPlayerView> {
+            let scale = LockScreenPlayerView.fitScale(screenHeight: frame.height)
+            if host.rootView.scale != scale {
+                host.rootView = LockScreenPlayerView(model: model, scale: scale) { [weak self] in self?.send($0) }
+            }
+        }
         let centerY = frame.minY + frame.height * LockScreenPlayerView.centerFromBottom
         panel.setFrame(NSRect(x: frame.midX - size.width / 2, y: centerY - size.height / 2,
                               width: size.width, height: size.height), display: true)

@@ -261,9 +261,21 @@ struct LockScreenPlayerView: View {
     private static let compactBarHeight: CGFloat = 90
     /// Room around the card for its shadow and the cover's glow.
     private static var shadowRoom: CGFloat { CoverGlow.reach }
-    /// Where the player's centre sits, as a fraction of the screen height from the bottom: a
-    /// little below the middle, clear of the system clock above and the user picture below.
-    nonisolated static let centerFromBottom: CGFloat = 0.42
+    /// The free band between the system clock (above) and the user picture (below), as
+    /// fractions of the screen height from the bottom. Measured off photos of the MacBook
+    /// (1117 pt high) and the ASUS (~1080 pt): at 0.42 the control bar covered the user picture.
+    private nonisolated static let bandTop: CGFloat = 0.72
+    private nonisolated static let bandBottom: CGFloat = 0.19
+    private static let bandMargin: CGFloat = 16
+    /// Where the player's centre sits, as a fraction of the screen height from the bottom:
+    /// the middle of that band.
+    nonisolated static let centerFromBottom: CGFloat = (bandTop + bandBottom) / 2
+    /// Shrinks the card (never grows it) so it fits the band on a screen this many points high.
+    static func fitScale(screenHeight: CGFloat) -> CGFloat {
+        guard screenHeight > 0 else { return 1 }
+        let room = (bandTop - bandBottom) * screenHeight - bandMargin * 2
+        return max(0.6, min(1, room / (artworkSize + spacing + barHeight)))
+    }
     static var windowSize: CGSize {
         CGSize(width: artworkSize + shadowRoom * 2,
                height: artworkSize + spacing + barHeight + shadowRoom * 2)
@@ -273,6 +285,8 @@ struct LockScreenPlayerView: View {
     /// False on the screen saver: any input dismisses it, so buttons there would only be
     /// decoration. The bar then shows just the track and how far into it the music is.
     var showsControls = true
+    /// From `fitScale(screenHeight:)` for the display the card is on.
+    var scale: CGFloat = 1
     let send: (LockScreenCommand) -> Void
 
     private var controlsVisible: Bool { showsControls && !model.hidesControls }
@@ -286,7 +300,7 @@ struct LockScreenPlayerView: View {
         .padding(.bottom, controlsVisible ? 0 : Self.barHeight - Self.compactBarHeight)
         .environment(\.colorScheme, .dark)
         .opacity(model.isShown ? 1 : 0)
-        .scaleEffect(model.isShown ? 1 : 0.94)
+        .scaleEffect((model.isShown ? 1 : 0.94) * scale)
         .frame(width: Self.windowSize.width, height: Self.windowSize.height)
     }
 

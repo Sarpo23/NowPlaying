@@ -282,7 +282,8 @@ struct SaverRootView: View {
             ZStack {
                 if state.hasTrack {
                     if state.showsCard {
-                        LockScreenPlayerView(model: model, showsControls: false) { _ in }
+                        LockScreenPlayerView(model: model, showsControls: false,
+                                             scale: LockScreenPlayerView.fitScale(screenHeight: screenHeight)) { _ in }
                             .scaleEffect(scale)
                             // Same spot as the lock-screen panel (see LockScreenPlayer.position(_:on:)).
                             .position(x: geo.size.width / 2,
