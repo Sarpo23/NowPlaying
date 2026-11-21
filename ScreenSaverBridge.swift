@@ -30,17 +30,16 @@ final class ScreenSaverBridge {
     nonisolated static let wallSourceKey = "wallSource"
     nonisolated static var wallSource: WallSource {
         groupDefaults?.string(forKey: wallSourceKey)
-            .flatMap(WallSource.init(rawValue:)) ?? .playlist
+            .flatMap(WallSource.init(rawValue:)) ?? .played
     }
     /// The Apple Music playlist whose albums make up the wall, chosen in Settings.
     nonisolated static let wallPlaylistKey = "wallPlaylist"
-    nonisolated static let defaultWallPlaylist = "Llamase 12"
+    nonisolated static let defaultWallPlaylist = ""
     /// Posted by Settings when the playlist name changes, so the wall resyncs right away.
     nonisolated static let wallPlaylistDidChange = Notification.Name("NowPlayingWallPlaylistDidChange")
     nonisolated static var wallPlaylist: String {
-        let name = groupDefaults?.string(forKey: wallPlaylistKey)?
+        groupDefaults?.string(forKey: wallPlaylistKey)?
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return name.isEmpty ? defaultWallPlaylist : name
     }
     /// Whether the saver's backdrop drifts, chosen in Settings (on unless set otherwise).
     /// Handed to the saver in `state.json` like everything else.

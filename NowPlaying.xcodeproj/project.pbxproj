@@ -158,6 +158,7 @@
 				3A53EC052FC4FFAC00F8C5AB /* Frameworks */,
 				3A53EC062FC4FFAC00F8C5AB /* Resources */,
 				3AFF00202FC5088B00F8C5AB /* Build Artwork Helper */,
+				3AFF00212FC5088B00F8C5AB /* Build Screen Saver */,
 				3A53EC362FC5088B00F8C5AB /* Embed Foundation Extensions */,
 			);
 			buildRules = (
@@ -266,6 +267,21 @@
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/zsh;
 			shellScript = "\"$SRCROOT/NowPlayingArtworkHelper/build.sh\"\n";
+		};
+		3AFF00212FC5088B00F8C5AB /* Build Screen Saver */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputPaths = (
+			);
+			name = "Build Screen Saver";
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/zsh;
+			shellScript = "\"$SRCROOT/NowPlayingSaver/build.sh\"\n";
 		};
 /* End PBXShellScriptBuildPhase section */
 

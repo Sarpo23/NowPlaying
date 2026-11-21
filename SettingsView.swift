@@ -97,6 +97,33 @@ struct SettingsView: View {
     @State private var saverMotion: Bool
     @State private var wallPlaylist: String
     @State private var wallSource: String
+    @State private var saverInstallState: SaverInstallState = .check()
+
+    private enum SaverInstallState {
+        case notInstalled
+        case updateAvailable
+        case installed
+        case missingBundle
+
+        static func check() -> SaverInstallState {
+            guard let bundled = Bundle.main.url(forResource: "NowPlaying", withExtension: "saver") else {
+                return .missingBundle
+            }
+            let installed = FileManager.default.homeDirectoryForCurrentUser
+                .appendingPathComponent("Library/Screen Savers/NowPlaying.saver")
+            guard FileManager.default.fileExists(atPath: installed.path) else {
+                return .notInstalled
+            }
+            let bundledBin = bundled.appendingPathComponent("Contents/MacOS/NowPlayingSaver")
+            let installedBin = installed.appendingPathComponent("Contents/MacOS/NowPlayingSaver")
+            if let a = try? Data(contentsOf: bundledBin),
+               let b = try? Data(contentsOf: installedBin),
+               a == b {
+                return .installed
+            }
+            return .updateAvailable
+        }
+    }
 
     // What the preview shows besides the settings: the time and the song, as the widget has them.
     @State private var now = Date()
@@ -318,7 +345,7 @@ struct SettingsView: View {
                     }
                     .onChange(of: wallSource) { _, _ in saveWallSource() }
                     if wallSource == ScreenSaverBridge.WallSource.playlist.rawValue {
-                        TextField("Playlist", text: $wallPlaylist, prompt: Text(ScreenSaverBridge.defaultWallPlaylist))
+                        TextField("Playlist", text: $wallPlaylist, prompt: Text("Playlist name"))
                             .onSubmit { saveWallPlaylist() }
                     }
                 } header: {
@@ -327,6 +354,36 @@ struct SettingsView: View {
                     Text(wallSource == ScreenSaverBridge.WallSource.played.rawValue
                          ? "Covers of the albums you play in Apple Music or Spotify fill the screen saver when nothing is playing. It fills up as you listen."
                          : "Apple Music playlist whose covers fill the screen saver when nothing is playing. Press Return to apply.")
+                }
+
+                if saverInstallState != .missingBundle {
+                    Section {
+                        HStack {
+                            switch saverInstallState {
+                            case .notInstalled:
+                                Text("Not installed yet")
+                                    .foregroundStyle(.secondary)
+                                Spacer()
+                                Button("Install Screen Saver") { installScreenSaver() }
+                            case .updateAvailable:
+                                Text("Update available")
+                                    .foregroundStyle(.secondary)
+                                Spacer()
+                                Button("Update Screen Saver") { installScreenSaver() }
+                            case .installed:
+                                Label("Installed", systemImage: "checkmark.circle.fill")
+                                    .foregroundStyle(.secondary)
+                                Spacer()
+                                Button("Screen Saver Settings…") { openScreenSaverSettings() }
+                            case .missingBundle:
+                                EmptyView()
+                            }
+                        }
+                    } header: {
+                        Text("Installation")
+                    } footer: {
+                        Text("Installs NowPlaying.saver into your Screen Savers folder so you can select it in System Settings.")
+                    }
                 }
             }
 
@@ -338,6 +395,7 @@ struct SettingsView: View {
             }
             .buttonStyle(.borderedProminent)
             .controlSize(.large)
+            .disabled(saverInstallState == .notInstalled)
             .padding(.horizontal, 20)
             .padding(.bottom, 16)
         }
@@ -488,6 +546,35 @@ struct SettingsView: View {
                 guard !Task.isCancelled else { return }
                 WidgetCenter.shared.reloadAllTimelines()
             }
+        }
+    }
+
+    /// Installs or updates NowPlaying.saver from the app bundle into ~/Library/Screen Savers.
+    private func installScreenSaver() {
+        guard let bundled = Bundle.main.url(forResource: "NowPlaying", withExtension: "saver") else { return }
+        let fm = FileManager.default
+        let folder = fm.homeDirectoryForCurrentUser.appendingPathComponent("Library/Screen Savers", isDirectory: true)
+        let dest = folder.appendingPathComponent("NowPlaying.saver")
+        do {
+            try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+            if fm.fileExists(atPath: dest.path) {
+                try fm.removeItem(at: dest)
+            }
+            try fm.copyItem(at: bundled, to: dest)
+            // Restart the screen-saver host so it picks up the newly installed bundle.
+            let kill = Process()
+            kill.executableURL = URL(fileURLWithPath: "/usr/bin/killall")
+            kill.arguments = ["legacyScreenSaver"]
+            try? kill.run()
+            saverInstallState = .check()
+        } catch {
+            NSSound.beep()
+        }
+    }
+
+    private func openScreenSaverSettings() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.ScreenSaver-Settings.extension") {
+            NSWorkspace.shared.open(url)
         }
     }
 
