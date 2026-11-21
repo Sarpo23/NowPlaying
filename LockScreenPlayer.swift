@@ -84,6 +84,11 @@ final class LockScreenPlayer {
     /// saver): the user wants the plain lock screen there — their own desktop picture, no
     /// card, no cover — until unlock.
     private var plainLockScreenUntilUnlock = false
+    /// The card only shows on a lock that involved the screen saver (the Mac locked itself
+    /// after going idle, or the saver came up while locked). Locking by hand — the Lock Screen
+    /// button or shortcut — keeps the plain lock screen, as the user asked.
+    private var lockInvolvedSaver = false
+    private var lastSaverStart: Date?
     private var resyncTimer: Timer?
     private var idleTimer: Timer?
     private var artworkStamp: Date?
@@ -184,7 +189,13 @@ final class LockScreenPlayer {
 
     private func setLocked(_ locked: Bool) {
         isLocked = locked || isPreview
-        if !isLocked { plainLockScreenUntilUnlock = false }
+        if !isLocked {
+            plainLockScreenUntilUnlock = false
+            lockInvolvedSaver = false
+        } else if model.hidesControls || lastSaverStart.map({ Date().timeIntervalSince($0) < 5 }) == true {
+            // The saver's "started" note arrives just before the lock's.
+            lockInvolvedSaver = true
+        }
         if !isLocked { setSaverRunning(false) }
         updateResyncTimer()
         updateVisibility()
@@ -219,6 +230,13 @@ final class LockScreenPlayer {
     }
 
     private func setSaverRunning(_ running: Bool) {
+        if running {
+            lastSaverStart = Date()
+            if isLocked && !lockInvolvedSaver {
+                lockInvolvedSaver = true
+                updateVisibility()
+            }
+        }
         saverWatchTimer?.invalidate()
         saverWatchTimer = nil
         saverStartedAt = running ? Date() : nil
@@ -338,7 +356,8 @@ final class LockScreenPlayer {
     // MARK: Window
 
     private func updateVisibility() {
-        let active = isLocked && isEnabled && !plainLockScreenUntilUnlock && poller.activeTrack != nil
+        let active = isLocked && isEnabled && (lockInvolvedSaver || isPreview) && !plainLockScreenUntilUnlock
+            && poller.activeTrack != nil
             && (isPreview || skyLight != nil)
         let shouldShow = active && !screensAsleep
         lockLog.notice("visibility: locked \(self.isLocked, privacy: .public) asleep \(self.screensAsleep, privacy: .public) enabled \(self.isEnabled, privacy: .public) track \(self.poller.activeTrack != nil, privacy: .public) skylight \(self.skyLight != nil, privacy: .public) -> show \(shouldShow, privacy: .public)")
