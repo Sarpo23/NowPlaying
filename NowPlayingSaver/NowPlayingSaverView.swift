@@ -62,7 +62,7 @@ final class NowPlayingSaverView: ScreenSaverView {
                 guard let self else { return }
                 if self.isActive {
                     self.pausedForSleep = true
-                    self.pauseAll()
+                    self.pauseForSleep()
                 }
             }
         }
@@ -74,6 +74,8 @@ final class NowPlayingSaverView: ScreenSaverView {
                 self.pausedForSleep = false
                 self.isActive = true
                 self.model.isShown = true
+                self.backdrop.setMotionEnabled(self.motionEnabled)
+                self.wall.setMotionEnabled(self.motionEnabled)
                 self.stateStamp = nil
                 self.reload()
             }
@@ -90,6 +92,15 @@ final class NowPlayingSaverView: ScreenSaverView {
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    /// Stops timers/animations while displays sleep without fading the backdrop to black,
+    /// so waking on the Lock Screen keeps the cover background visible immediately.
+    private func pauseForSleep() {
+        isActive = false
+        model.isShown = false
+        wall.setMotionEnabled(false)
+        backdrop.setMotionEnabled(false)
+    }
 
     private func pauseAll() {
         isActive = false
