@@ -229,7 +229,7 @@ class MusicPoller: NSObject {
                     self.poll()
                     return
                 }
-                let src = Self.commandScript(for: action, source: self.lastSource)
+                let src = "tell application \"\(self.lastSource.rawValue)\" to \(action)"
                 if isPlayPause { self.lastUserPlayPause = Date() }
                 self.executeAppleScript(src, optimisticToggle: isPlayPause)
             }
@@ -274,42 +274,6 @@ class MusicPoller: NSObject {
         }
     }
 
-    private nonisolated static func commandScript(for action: String, source: Source) -> String {
-        guard source == .music, action == "previous track" else {
-            return "tell application \"\(source.rawValue)\" to \(action)"
-        }
-        // Apple Music on macOS restarts track 1 instead of wrapping backwards to the last track
-        // when Repeat All is on; fall back to the playlist's last track in that case.
-        return """
-        tell application "Music"
-            if player state is playing or player state is paused then
-                set pos to player position
-                set wasPaused to (player state is paused)
-                set beforeID to ""
-                try
-                    set beforeID to persistent ID of current track
-                end try
-                previous track
-                set afterID to ""
-                try
-                    set afterID to persistent ID of current track
-                end try
-                if beforeID is not "" and afterID is beforeID and pos < 4 and song repeat is all and shuffle enabled is false then
-                    try
-                        set p to current playlist
-                        if (count of tracks of p) > 1 and persistent ID of track 1 of p is beforeID then
-                            play last track of p
-                            if wasPaused then pause
-                        end if
-                    end try
-                end if
-            else
-                previous track
-            end if
-        end tell
-        """
-    }
-
     /// Sends a player command ("playpause", "next track", "previous track") to whichever app
     /// is playing. Unlike the widget's Darwin notifications there's no optimistic flip here:
     /// the widget's shared state wasn't touched, so the polls that follow must see the change.
@@ -319,7 +283,7 @@ class MusicPoller: NSObject {
             return
         }
         if action == "playpause" { lastUserPlayPause = Date() }
-        executeAppleScript(Self.commandScript(for: action, source: lastSource))
+        executeAppleScript("tell application \"\(lastSource.rawValue)\" to \(action)")
     }
 
     // MARK: Polling
