@@ -318,6 +318,9 @@ final class SaverBackdropView: NSView {
     private var isPlaying = true
     private var motionEnabled = true
     private var arrangedSize: CGSize = .zero
+    /// Backdrops rendered in this process for the current cover, one per screen size (the
+    /// MacBook and the monitor differ), so a fresh view on either screen can reuse its own.
+    private static var renders: [String: (colours: CGImage, shading: Any, points: CGSize)] = [:]
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -361,6 +364,28 @@ final class SaverBackdropView: NSView {
         let needsShading = points != shadingSize
         coverGeneration += 1
         let gen = coverGeneration
+        // macOS often reuses the saver process and makes a fresh view in it: take the backdrop
+        // the previous view already rendered (the very same images, nothing re-encoded), so the
+        // new view doesn't go black and fade up again.
+        let key = "\(cover.path)|\(Int(size.width))x\(Int(size.height))"
+        if let last = Self.renders[key], overridePoints == nil {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            shadingSize = last.points
+            shading.contents = last.shading
+            for field in [circling, mirrored] { field.contents = last.colours }
+            CATransaction.commit()
+            if isRunning {
+                // A short, eased fade rather than a cut: popping in on one frame read as a stutter.
+                NSAnimationContext.runAnimationGroup { context in
+                    context.duration = 0.4
+                    context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                    animator().alphaValue = 1
+                }
+            }
+            completion?(true)
+            return
+        }
         Task {
             let rendered: (colours: CGImage, shading: CGImage?)? = await Task.detached(priority: .userInitiated) {
                 guard let field = CoverBackdrop.field(cover: cover, size: size),
@@ -380,6 +405,11 @@ final class SaverBackdropView: NSView {
             if let shadeImg = rendered.shading {
                 self.shadingSize = points
                 self.shading.contents = shadeImg
+            }
+            if overridePoints == nil, let shade = self.shading.contents {
+                // One per screen size for the current cover; older covers are dropped.
+                Self.renders = Self.renders.filter { $0.key.hasPrefix(cover.path + "|") }
+                Self.renders[key] = (rendered.colours, shade, points)
             }
             for field in [self.circling, self.mirrored] {
                 if field.contents != nil, self.isRunning {
