@@ -41,6 +41,10 @@ final class NowPlayingSaverView: ScreenSaverView {
         host.autoresizingMask = [.width, .height]
         addSubview(host)
         cardHost = host
+        // Start on the backdrop as soon as the host creates the view, which is a moment before
+        // it puts it on screen: by then the colours are usually ready, instead of the saver
+        // opening on black (this call was dropped on 20 Nov and the black start came with it).
+        reload()
 
         // The host often never calls stopAnimation() and keeps old instances alive, so also
         // call stopAnimation() on "saver is going away" (for full-screen instances, not System
