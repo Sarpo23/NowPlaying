@@ -379,6 +379,7 @@ final class SaverBackdropView: NSView {
             shading.contents = last.shading
             for field in [circling, mirrored] { field.contents = last.colours }
             CATransaction.commit()
+            revealPending = false
             if isRunning {
                 // A short, eased fade rather than a cut: popping in on one frame read as a stutter.
                 NSAnimationContext.runAnimationGroup { context in
@@ -426,6 +427,7 @@ final class SaverBackdropView: NSView {
                 }
                 field.contents = rendered.colours
             }
+            self.revealIfPending()
             completion?(true)
         }
     }
@@ -440,9 +442,31 @@ final class SaverBackdropView: NSView {
             mirrored.removeAnimation(forKey: "melt")
         }
         updateTicking()
+        if running && circling.contents == nil {
+            // No colours yet (a fresh saver process): wait for them in `setCover` and fade in
+            // then, instead of a long fade that spent most of its time on black.
+            revealPending = true
+            return
+        }
+        revealPending = false
         NSAnimationContext.runAnimationGroup { context in
-            context.duration = 0.8
+            context.duration = running ? 0.4 : 0.8
+            context.timingFunction = CAMediaTimingFunction(name: .easeOut)
             animator().alphaValue = running ? 1 : 0
+        }
+    }
+
+    /// Set while running but still waiting for the first colours.
+    private var revealPending = false
+
+    /// The same short, eased fade the reused-backdrop path uses.
+    private func revealIfPending() {
+        guard revealPending, isRunning else { return }
+        revealPending = false
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0.4
+            context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            animator().alphaValue = 1
         }
     }
 
