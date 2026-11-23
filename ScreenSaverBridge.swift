@@ -242,6 +242,8 @@ final class ScreenSaverBridge {
                 "album": info.album,
                 "isPlaying": info.isPlaying,
                 "source": info.source.rawValue,
+                // The saver can't hold the winners list (it's built without it); it gets the answer.
+                "golden": LatinGrammy.hasWinner(in: info.artist),
                 "output": output,
                 "position": progress?.position ?? 0,
                 "duration": progress?.duration ?? 0,

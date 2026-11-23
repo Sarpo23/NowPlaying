@@ -14,6 +14,7 @@ final class NowPlayingSaverView: ScreenSaverView {
     private let state = SaverState()
     private let wall = CoverWallView()
     private let backdrop = SaverBackdropView()
+    private let goldHalo = GoldHaloView()
 
     private var cardHost: NSView?
     private var isActive = true
@@ -36,6 +37,9 @@ final class NowPlayingSaverView: ScreenSaverView {
         backdrop.frame = bounds
         backdrop.autoresizingMask = [.width, .height]
         addSubview(backdrop)
+        goldHalo.frame = bounds
+        goldHalo.autoresizingMask = [.width, .height]
+        addSubview(goldHalo)
         let host = NSHostingView(rootView: SaverRootView(model: model, state: state))
         host.frame = bounds
         host.autoresizingMask = [.width, .height]
@@ -211,6 +215,8 @@ final class NowPlayingSaverView: ScreenSaverView {
             model.artist     = json["artist"] as? String ?? ""
             model.album      = json["album"] as? String ?? ""
             model.isPlaying  = json["isPlaying"] as? Bool ?? false
+            model.isGolden   = json["golden"] as? Bool ?? false
+            goldHalo.setVisible(hasTrack && model.isGolden)
         }
         model.source       = (json["source"] as? String).flatMap(Source.init(rawValue:)) ?? .music
         model.isFavorite   = json["favorite"] as? Bool
@@ -807,5 +813,67 @@ final class CoverWallView: NSView {
             ctx.restoreGState()
         }
         return ctx.makeImage()
+    }
+}
+
+
+/// A soft gold light coming in from every edge of the screen, shown while a Latin Grammy
+/// winner's song is up. It's the glow ("shadow") of a ring just outside the screen, drawn once
+/// and rasterised, so it costs nothing while it stays on screen — no animation, for battery.
+final class GoldHaloView: NSView {
+    private let ring = CAShapeLayer()
+    private var isOn = false
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        layer?.masksToBounds = true
+        let gold = CoverGlow.gold
+        ring.fillColor = NSColor.black.cgColor
+        ring.shadowColor = NSColor(srgbRed: gold.red, green: gold.green, blue: gold.blue, alpha: 1).cgColor
+        ring.shadowOpacity = 0.85
+        ring.shadowOffset = .zero
+        ring.fillRule = .evenOdd
+        ring.shouldRasterize = true
+        layer?.addSublayer(ring)
+        alphaValue = 0
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    override func layout() {
+        super.layout()
+        shape()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        shape()
+    }
+
+    /// The ring sits just outside the screen; only its glow reaches in.
+    private func shape() {
+        guard bounds.width > 0, bounds.height > 0 else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        let reach = max(bounds.width, bounds.height) * 0.045       // how far the light comes in
+        let outer = CGPath(rect: bounds.insetBy(dx: -reach * 3, dy: -reach * 3), transform: nil)
+        let path = CGMutablePath()
+        path.addPath(outer)
+        path.addPath(CGPath(rect: bounds, transform: nil))
+        ring.frame = bounds
+        ring.path = path
+        ring.shadowRadius = reach
+        ring.rasterizationScale = window?.backingScaleFactor ?? 2
+        CATransaction.commit()
+    }
+
+    func setVisible(_ visible: Bool) {
+        guard visible != isOn else { return }
+        isOn = visible
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 1.2
+            animator().alphaValue = visible ? 1 : 0
+        }
     }
 }

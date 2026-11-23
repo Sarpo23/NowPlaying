@@ -1181,8 +1181,10 @@ class MusicPoller: NSObject {
             d?.set(info.artist,    forKey: "trackArtist")
             d?.set(info.album,     forKey: "trackAlbum")
             d?.set(info.isPlaying, forKey: "isPlaying")
+            // The widget turns gold for Latin Grammy winners; it gets the answer, not the list.
+            d?.set(LatinGrammy.hasWinner(in: info.artist), forKey: "trackGolden")
         } else {
-            ["trackTitle", "trackArtist", "trackAlbum"].forEach { d?.removeObject(forKey: $0) }
+            ["trackTitle", "trackArtist", "trackAlbum", "trackGolden"].forEach { d?.removeObject(forKey: $0) }
             d?.set(false, forKey: "isPlaying")
         }
     }
