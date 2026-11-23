@@ -230,8 +230,9 @@ struct NowPlayingProvider: TimelineProvider {
             city2Zone:  d?.string(forKey: "city2Zone")  ?? "America/Bogota",
             growsWhenIdle: (d?.object(forKey: WidgetFaceModel.growsWhenIdleKey) as? Bool) ?? true,
             uses12Hour: d?.bool(forKey: WidgetFaceModel.uses12HourKey) ?? false,
-            // Gold only while the song plays ("mientras suena").
-            isGolden: !title.isEmpty && isPlaying && (d?.bool(forKey: "trackGolden") ?? false))
+            // Gold whenever the song is on the widget, playing or paused (the user asked for it
+            // paused too).
+            isGolden: !title.isEmpty && (d?.bool(forKey: "trackGolden") ?? false))
     }
 }
 
