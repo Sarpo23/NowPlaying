@@ -276,7 +276,7 @@ final class LockScreenPlayer {
         model.album     = info.album
         model.isPlaying = info.isPlaying
         model.source    = info.source
-        model.isGolden  = LatinGrammy.hasWinner(in: info.artist)
+        model.isGolden  = LatinGrammy.isGolden(artist: info.artist, composer: info.composer)
         if trackChanged {
             progressGeneration += 1
             model.isFavorite = nil

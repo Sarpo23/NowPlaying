@@ -22,6 +22,9 @@ nonisolated struct TrackInfo: Sendable {
     /// Spotify hands out a remote artwork URL (Apple Music exposes raw bytes instead, so
     /// this stays nil for Music).
     let artworkURLString: String?
+    /// Who wrote it (Apple Music only; often empty for streamed songs not in the library).
+    /// Used for the Latin Grammy gold: songwriters win too.
+    var composer: String = ""
 
     var key: TrackKey { TrackKey(title: title, artist: artist, album: album) }
 }
@@ -475,7 +478,7 @@ class MusicPoller: NSObject {
         playbackLog.notice("\(info.source.rawValue, privacy: .public) paused itself on a track change — resuming")
         executeAppleScript("tell application \"\(info.source.rawValue)\" to play")
         return TrackInfo(title: info.title, artist: info.artist, album: info.album, isPlaying: true,
-                         source: info.source, artworkURLString: info.artworkURLString)
+                         source: info.source, artworkURLString: info.artworkURLString, composer: info.composer)
     }
 
     private nonisolated enum ArtworkResult: Sendable {
@@ -688,11 +691,21 @@ class MusicPoller: NSObject {
                 end try
         """ : ""
         let artworkSuffix = source == .spotify ? " & \"|||\" & artURL" : ""
+        // Music: the composer too (can be missing on streamed songs, hence the try).
+        let composerBlock = source == .music ? """
+                set composerText to ""
+                try
+                    set c to composer of current track
+                    if c is not missing value then set composerText to c as string
+                end try
+        """ : ""
+        let composerSuffix = source == .music ? " & \"|||\" & composerText" : ""
         let src = """
         tell application "\(source.rawValue)"
             if player state is playing or player state is paused then
         \(artworkBlock)
-                return (name of current track) & "|||" & (artist of current track) & "|||" & (album of current track) & "|||" & (player state as string)\(artworkSuffix)
+        \(composerBlock)
+                return (name of current track) & "|||" & (artist of current track) & "|||" & (album of current track) & "|||" & (player state as string)\(artworkSuffix)\(composerSuffix)
             end if
         end tell
         return ""
@@ -702,8 +715,10 @@ class MusicPoller: NSObject {
         let p = out.components(separatedBy: "|||")
         guard p.count >= 4 else { return nil }
         let artURL = (source == .spotify && p.count >= 5 && !p[4].isEmpty) ? p[4] : nil
+        let composer = (source == .music && p.count >= 5) ? p[4] : ""
         return TrackInfo(title: p[0], artist: p[1], album: p[2],
-                         isPlaying: p[3] == "playing", source: source, artworkURLString: artURL)
+                         isPlaying: p[3] == "playing", source: source, artworkURLString: artURL,
+                         composer: composer)
     }
 
     /// Playback position and track length (both in seconds) for the lock-screen progress bar,
@@ -1208,7 +1223,7 @@ class MusicPoller: NSObject {
             d?.set(info.album,     forKey: "trackAlbum")
             d?.set(info.isPlaying, forKey: "isPlaying")
             // The widget turns gold for Latin Grammy winners; it gets the answer, not the list.
-            d?.set(LatinGrammy.hasWinner(in: info.artist), forKey: "trackGolden")
+            d?.set(LatinGrammy.isGolden(artist: info.artist, composer: info.composer), forKey: "trackGolden")
         } else {
             ["trackTitle", "trackArtist", "trackAlbum", "trackGolden"].forEach { d?.removeObject(forKey: $0) }
             d?.set(false, forKey: "isPlaying")

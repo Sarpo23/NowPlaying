@@ -12,7 +12,7 @@ import Foundation
 enum LatinGrammy {
     /// Winners Wikidata lacks (normalised). Vibarco: Latin Grammy as songwriter for
     /// CA7RIEL & Paco Amoroso (added at the user's request).
-    static let extra: Set<String> = ["maluma", "vibarco"]
+    static let extra: Set<String> = ["maluma", "vibarco", "vicente jimenez"]
 
     /// Lowercase ASCII words separated by single spaces: "Rosalía" → "rosalia", "J. Balvin" → "j balvin".
     static func normalize(_ text: String) -> String {
@@ -43,11 +43,37 @@ enum LatinGrammy {
         for separator in separators {
             parts = parts.flatMap { $0.components(separatedBy: separator) }
         }
-        for candidate in [artistField] + parts {
+        // Nicknames in quotes or brackets count on their own, as composers are often credited
+        // with their real name plus the artist name: Vicente Jiménez “vibarco”.
+        let nicknames = parts.flatMap(quotedNames)
+        for candidate in [artistField] + parts + nicknames {
             let key = normalize(candidate)
             if !key.isEmpty, names.contains(key) || extra.contains(key) { return true }
         }
         return false
+    }
+
+    /// A song goes gold when one of its artists — or, for Apple Music, one of its songwriters
+    /// (the "Composer" field) — is a Latin Grammy winner.
+    static func isGolden(artist: String, composer: String) -> Bool {
+        hasWinner(in: artist) || (!composer.isEmpty && hasWinner(in: composer))
+    }
+
+    /// The bits of `text` inside “…”, "…", «…», '…' or (…).
+    private static func quotedNames(in text: String) -> [String] {
+        let pairs: [(Character, Character)] = [("\u{201C}", "\u{201D}"), ("\"", "\""), ("\u{00AB}", "\u{00BB}"),
+                                               ("\u{2018}", "\u{2019}"), ("(", ")")]
+        var found: [String] = []
+        for (open, close) in pairs {
+            var rest = Substring(text)
+            while let start = rest.firstIndex(of: open) {
+                let after = rest.index(after: start)
+                guard let end = rest[after...].firstIndex(of: close) else { break }
+                found.append(String(rest[after..<end]))
+                rest = rest[rest.index(after: end)...]
+            }
+        }
+        return found
     }
 
     static let names: Set<String> = [
