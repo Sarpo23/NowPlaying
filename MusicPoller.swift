@@ -844,9 +844,46 @@ class MusicPoller: NSObject {
         let tmp = url.deletingLastPathComponent().appendingPathComponent("artwork_tmp_\(UUID().uuidString).jpg")
         defer { try? FileManager.default.removeItem(at: tmp) }
 
+        // The cover the player itself is showing, from the system's Now Playing service — tried
+        // FIRST for Apple Music: AppleScript hands back the library album's artwork, which can
+        // differ from the song's own cover the player shows (23 Nov: RE FORRO showed the
+        // FREE SPIRITS album cover while Music and Vorssaint showed the single's).
+        func nowPlayingCover() async -> ArtworkResult? {
+            // The system's Now Playing service: the very picture the player is showing. Music
+            //    doesn't hand AppleScript the cover of a streamed song that isn't in the library
+            //    ("0 artworks"), and the catalog doesn't always have it either — but Music always
+            //    publishes it here. Only taken when it's for this song; and if it's the cover
+            //    already up while the album has changed, it's the last song's still lingering,
+            //    so it's asked for again in a moment.
+            //    Right after a song change the service can still be on the previous song, or not
+            //    have the picture yet, for a second or two — so it's asked a few times in a row
+            //    here instead of once (a single ask left many streamed songs on the old cover).
+            var lastAnswer = "no answer"
+            for ask in 0..<nowPlayingAsks {
+                if ask > 0 { try? await Task.sleep(nanoseconds: nowPlayingAskDelay) }
+                guard let published = nowPlayingArtwork(to: tmp) else { continue }
+                lastAnswer = "\(published.title) — \(published.artist), \(published.hasArtwork ? "with" : "no") artwork"
+                guard published.hasArtwork,
+                      textMatches(published.title, title), textMatches(published.artist, artist),
+                      isUsableArtwork(at: tmp) else { continue }
+                let result = install(tmp, to: url)
+                let stale = result == .unchanged && installedAlbum.map { !$0.isEmpty && !album.isEmpty && !textMatches($0, album) } == true
+                if result != .failed, !stale {
+                    artLog.debug("now-playing artwork ok for \(title, privacy: .public) (ask \(ask))")
+                    return result
+                }
+                lastAnswer += stale ? " (previous cover still up)" : " (install failed)"
+            }
+            artLog.notice("now-playing service for \(title, privacy: .public): \(lastAnswer, privacy: .public)")
+            try? FileManager.default.removeItem(at: tmp)
+            return nil
+        }
+
         switch info.source {
         case .music:
-            // 1. Local Apple Music artwork (works for downloaded tracks, no network).
+            // 1. What the player shows (see above).
+            if let result = await nowPlayingCover() { return (result, false) }
+            // 2. Local Apple Music artwork (the library album's; no network).
             for attempt in 0..<max(localRetries, 1) {
                 // Only trust the write if the artwork still belongs to the track we were asked
                 // about — guards against the current track advancing mid-poll.
@@ -876,35 +913,9 @@ class MusicPoller: NSObject {
                 }
             }
             try? FileManager.default.removeItem(at: tmp)
+            // 2. What the player shows.
+            if let result = await nowPlayingCover() { return (result, false) }
         }
-
-        // 2. The system's Now Playing service: the very picture the player is showing. Music
-        //    doesn't hand AppleScript the cover of a streamed song that isn't in the library
-        //    ("0 artworks"), and the catalog doesn't always have it either — but Music always
-        //    publishes it here. Only taken when it's for this song; and if it's the cover
-        //    already up while the album has changed, it's the last song's still lingering,
-        //    so it's asked for again in a moment.
-        //    Right after a song change the service can still be on the previous song, or not
-        //    have the picture yet, for a second or two — so it's asked a few times in a row
-        //    here instead of once (a single ask left many streamed songs on the old cover).
-        var lastAnswer = "no answer"
-        for ask in 0..<nowPlayingAsks {
-            if ask > 0 { try? await Task.sleep(nanoseconds: nowPlayingAskDelay) }
-            guard let published = nowPlayingArtwork(to: tmp) else { continue }
-            lastAnswer = "\(published.title) — \(published.artist), \(published.hasArtwork ? "with" : "no") artwork"
-            guard published.hasArtwork,
-                  textMatches(published.title, title), textMatches(published.artist, artist),
-                  isUsableArtwork(at: tmp) else { continue }
-            let result = install(tmp, to: url)
-            let stale = result == .unchanged && installedAlbum.map { !$0.isEmpty && !album.isEmpty && !textMatches($0, album) } == true
-            if result != .failed, !stale {
-                artLog.debug("now-playing artwork ok for \(title, privacy: .public) (ask \(ask))")
-                return (result, false)
-            }
-            lastAnswer += stale ? " (previous cover still up)" : " (install failed)"
-        }
-        artLog.notice("now-playing service for \(title, privacy: .public): \(lastAnswer, privacy: .public)")
-        try? FileManager.default.removeItem(at: tmp)
 
         // 3. Fallback: the public iTunes catalog — by song first, then by album.
         var catalogEmpty = false
