@@ -2,6 +2,7 @@ import AppKit
 import CoreGraphics
 import ImageIO
 import WidgetKit
+import os
 import os.log
 
 private let artLog = Logger(subsystem: "samuel.NowPlaying", category: "artwork")
@@ -75,7 +76,19 @@ class MusicPoller: NSObject {
     private var didSyncOnce = false
     private(set) var lastArtTrack: TrackKey?  // track the current artwork.jpg belongs to
     private var lastArtURL: String?           // Spotify cover URL currently on disk
-    private var artChaseTrack: TrackKey?      // track the artwork attempts below belong to
+    private var artChaseTrack: TrackKey? {    // track the artwork attempts below belong to
+        didSet {
+            let wanted = artChaseTrack
+            Self.wantedArtTrack.withLock { $0 = wanted }
+        }
+    }
+    /// `artChaseTrack`, readable from the background artwork work: a lookup for a song that's
+    /// no longer the one wanted stops at once, so skipping songs doesn't queue up seconds of
+    /// asking for covers nobody will see (it made the widget lag a song or two behind).
+    private nonisolated static let wantedArtTrack = OSAllocatedUnfairLock<TrackKey?>(initialState: nil)
+    private nonisolated static func isStillWanted(_ key: TrackKey) -> Bool {
+        wantedArtTrack.withLock { $0 == nil || $0 == key }
+    }
     private var catalogEmptyTrack: TrackKey?  // track for which iTunes returned 200 with no match
     private var artAttempts = 0
     private var nextArtAttempt = Date.distantPast
@@ -879,6 +892,7 @@ class MusicPoller: NSObject {
         var lastAnswer = "no answer"
         for ask in 0..<asks {
             if ask > 0 { try? await Task.sleep(nanoseconds: nowPlayingAskDelay) }
+            guard isStillWanted(info.key) else { return nil }   // skipped meanwhile
             guard let published = nowPlayingArtwork(to: tmp) else { continue }
             lastAnswer = "\(published.title) — \(published.artist), \(published.hasArtwork ? "with" : "no") artwork"
             guard published.hasArtwork,
@@ -951,6 +965,9 @@ class MusicPoller: NSObject {
         if let result = await nowPlayingCover(for: info, to: url, asks: nowPlayingAsks, installedAlbum: installedAlbum) {
             return (result, false, false)
         }
+
+        // Skipped meanwhile: don't go to the network for a song that's gone.
+        guard isStillWanted(info.key) else { return (.failed, false, false) }
 
         // 3. Fallback: the public iTunes catalog — by song first, then by album.
         var catalogEmpty = false
