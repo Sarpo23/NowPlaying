@@ -17,6 +17,8 @@ nonisolated struct CoverAssets: @unchecked Sendable {
     let artwork: NSImage
     let sharpCG: CGImage
     let glow: NSImage?
+    /// The same glow in gold, for highlighted songs (`LockScreenModel.isGolden`).
+    let goldGlow: NSImage?
     let blurredSoft: CGImage?
     let blurredDeep: CGImage?
 
@@ -40,9 +42,10 @@ nonisolated struct CoverAssets: @unchecked Sendable {
     private static func make(from cg: CGImage, image: NSImage? = nil) -> CoverAssets {
         let art = image ?? NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
         let glow = CoverGlow.image(for: cg, side: LockScreenPlayerView.artworkSize)
+        let goldGlow = glow.flatMap(CoverGlow.gilded)
         let soft = CoverTransitionView.blurred(cg, by: CoverTransitionView.softness[0], side: 256)
         let deep = CoverTransitionView.blurred(cg, by: CoverTransitionView.softness[1], side: 128)
-        return CoverAssets(artwork: art, sharpCG: cg, glow: glow, blurredSoft: soft, blurredDeep: deep)
+        return CoverAssets(artwork: art, sharpCG: cg, glow: glow, goldGlow: goldGlow, blurredSoft: soft, blurredDeep: deep)
     }
 }
 
@@ -62,6 +65,9 @@ final class LockScreenModel {
     var glow: NSImage? { coverAssets?.glow }
     /// nil until known, and for Spotify, which doesn't expose favourites.
     var isFavorite: Bool?
+    /// A highlighted song — one you've starred in Apple Music (in the Latin Grammy edition, also
+    /// a winner's song): the glow and progress bar turn gold.
+    var isGolden = false
     /// SF Symbol for where the sound is going (AirPods, the Mac's speakers, AirPlay…).
     var outputSymbol = "laptopcomputer"
 
@@ -244,6 +250,23 @@ enum CoverGlow {
         guard let out = CoverBackdrop.context.createCGImage(glow, from: rect) else { return nil }
         return NSImage(cgImage: out, size: NSSize(width: side + reach * 2, height: side + reach * 2))
     }
+
+    /// Warm gold used for highlighted songs (glow and progress bar).
+    nonisolated static let gold = (red: 0.96, green: 0.76, blue: 0.33)
+
+    /// `glow` recoloured to gold: its light and shape kept (so it still follows the cover), its
+    /// colours replaced by a warm gold, a little brighter so it reads as gold, not brown.
+    nonisolated static func gilded(_ glow: NSImage) -> NSImage? {
+        guard let cg = glow.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
+        let tinted = CIImage(cgImage: cg)
+            .applyingFilter("CIColorMonochrome", parameters: [
+                kCIInputColorKey: CIColor(red: gold.red, green: gold.green, blue: gold.blue),
+                kCIInputIntensityKey: 1.0,
+            ])
+            .applyingFilter("CIColorControls", parameters: [kCIInputBrightnessKey: 0.08, kCIInputSaturationKey: 1.25])
+        guard let out = CoverBackdrop.context.createCGImage(tinted, from: CIImage(cgImage: cg).extent) else { return nil }
+        return NSImage(cgImage: out, size: glow.size)
+    }
 }
 
 // MARK: - View
@@ -326,7 +349,7 @@ struct LockScreenPlayerView: View {
         // re-rasterises the shadow alpha mask during cover transitions.
         .background {
             ZStack {
-                if let glow = model.glow {
+                if let glow = (model.isGolden ? model.coverAssets?.goldGlow : nil) ?? model.glow {
                     DissolvingImage(image: glow)
                         .frame(width: Self.artworkSize + CoverGlow.reach * 2,
                                height: Self.artworkSize + CoverGlow.reach * 2)
@@ -353,7 +376,12 @@ struct LockScreenPlayerView: View {
             VStack(spacing: 2) {
                 Text(model.title)
                     .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(.white)
+                    // Gold for highlighted songs, in the same two tones as the widget's title.
+                    .foregroundStyle(model.isGolden
+                        ? AnyShapeStyle(LinearGradient(colors: [Color(red: 1.0, green: 0.86, blue: 0.5),
+                                                                Color(red: 0.86, green: 0.62, blue: 0.22)],
+                                                       startPoint: .top, endPoint: .bottom))
+                        : AnyShapeStyle(.white))
                 Text(model.artist)
                     .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(.white.opacity(0.62))
@@ -615,7 +643,8 @@ private struct ProgressRow: View {
                 duration: model.duration,
                 positionDate: model.positionDate,
                 isPlaying: model.isPlaying,
-                isShown: model.isShown
+                isShown: model.isShown,
+                isGolden: model.isGolden
             )
             .frame(height: 3)
             TimelineView(.animation(minimumInterval: 1, paused: !model.isPlaying || !model.isShown)) { context in
@@ -645,12 +674,14 @@ private struct SmoothProgressBar: NSViewRepresentable {
     let positionDate: Date
     let isPlaying: Bool
     let isShown: Bool
+    var isGolden = false
 
     func makeNSView(context: Context) -> SmoothProgressBarView { SmoothProgressBarView() }
 
     func updateNSView(_ view: SmoothProgressBarView, context: Context) {
         view.update(position: position, duration: duration, positionDate: positionDate,
                     isPlaying: isPlaying, isShown: isShown)
+        view.setGolden(isGolden)
     }
 }
 
@@ -700,6 +731,18 @@ final class SmoothProgressBarView: NSView {
             lastWidth = bounds.width
             placeFill()
         }
+    }
+
+    private var isGolden = false
+
+    /// Gold fill for highlighted songs, white otherwise.
+    func setGolden(_ golden: Bool) {
+        guard golden != isGolden else { return }
+        isGolden = golden
+        let gold = CoverGlow.gold
+        fillLayer.backgroundColor = golden
+            ? NSColor(srgbRed: gold.red, green: gold.green, blue: gold.blue, alpha: 1).cgColor
+            : NSColor.white.withAlphaComponent(0.9).cgColor
     }
 
     func update(position: Double, duration: Double, positionDate: Date, isPlaying: Bool, isShown: Bool) {

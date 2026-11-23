@@ -276,6 +276,7 @@ final class LockScreenPlayer {
         model.album     = info.album
         model.isPlaying = info.isPlaying
         model.source    = info.source
+        model.isGolden  = info.isFavorite
         if trackChanged {
             progressGeneration += 1
             model.isFavorite = nil
@@ -336,6 +337,7 @@ final class LockScreenPlayer {
             model.duration     = progress.duration
             model.positionDate = Date()
             model.isFavorite   = progress.favorite
+            if let favorite = progress.favorite { model.isGolden = favorite }
         }
     }
 
@@ -358,6 +360,7 @@ final class LockScreenPlayer {
             progressGeneration += 1
             let favorite = !(model.isFavorite ?? false)
             model.isFavorite = favorite
+            model.isGolden = favorite   // starring turns the card gold right away
             poller.setFavorite(favorite)
         }
     }

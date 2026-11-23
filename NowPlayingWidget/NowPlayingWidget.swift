@@ -229,7 +229,11 @@ struct NowPlayingProvider: TimelineProvider {
             city2Label: d?.string(forKey: "city2Label") ?? "MDE",
             city2Zone:  d?.string(forKey: "city2Zone")  ?? "America/Bogota",
             growsWhenIdle: (d?.object(forKey: WidgetFaceModel.growsWhenIdleKey) as? Bool) ?? true,
-            uses12Hour: d?.bool(forKey: WidgetFaceModel.uses12HourKey) ?? false)
+            uses12Hour: d?.bool(forKey: WidgetFaceModel.uses12HourKey) ?? false,
+            // Gold whenever the song is on the widget, playing or paused (the user asked for it
+            // paused too).
+            isGolden: !title.isEmpty && (d?.bool(forKey: "trackGolden") ?? false),
+            showsTrophy: d?.bool(forKey: "trackTrophy") ?? false)
     }
 }
 
@@ -248,7 +252,10 @@ struct NowPlayingWidgetView: View {
     var body: some View {
         face
             .containerBackground(for: .widget) {
-                WidgetFaceBackdrop(model: entry.face)
+                ZStack {
+                    WidgetFaceBackdrop(model: entry.face)
+                    if entry.face.isGolden { WidgetGoldEdge() }
+                }
             }
     }
 

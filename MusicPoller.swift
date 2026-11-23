@@ -23,6 +23,9 @@ nonisolated struct TrackInfo: Sendable {
     /// Spotify hands out a remote artwork URL (Apple Music exposes raw bytes instead, so
     /// this stays nil for Music).
     let artworkURLString: String?
+    /// Starred (favourited) in Apple Music — such songs show in gold. Always false for
+    /// Spotify, whose scripting doesn't tell liked songs.
+    var isFavorite: Bool = false
 
     var key: TrackKey { TrackKey(title: title, artist: artist, album: album) }
 }
@@ -66,6 +69,7 @@ class MusicPoller: NSObject {
     private var pollAgain = false          // an event arrived while a poll was in flight
     private var lastTrack: TrackKey?
     private var lastIsPlaying = false
+    private var lastIsFavorite = false
     /// Play state the widget optimistically wrote to UserDefaults on a button tap; used only
     /// to skip a duplicate widget reload on resume without suppressing LockScreen/Saver updates.
     private var optimisticWidgetPlayState: Bool?
@@ -403,7 +407,11 @@ class MusicPoller: NSObject {
         updatePausedSince(info)
         let optimistic = optimisticWidgetPlayState
         optimisticWidgetPlayState = nil
-        if info?.key != lastTrack || isPlaying != lastIsPlaying || !didSyncOnce {
+        // Starring/unstarring the song counts as a change too (it turns the widget gold or back).
+        let isFavorite = info?.isFavorite ?? false
+        let favoriteChanged = isFavorite != lastIsFavorite
+        lastIsFavorite = isFavorite
+        if info?.key != lastTrack || isPlaying != lastIsPlaying || favoriteChanged || !didSyncOnce {
             let newTrack = info?.key != lastTrack
             if newTrack { lastTrackChange = Date() }
             didSyncOnce   = true
@@ -505,7 +513,7 @@ class MusicPoller: NSObject {
         playbackLog.notice("\(info.source.rawValue, privacy: .public) paused itself on a track change — resuming")
         executeAppleScript("tell application \"\(info.source.rawValue)\" to play")
         return TrackInfo(title: info.title, artist: info.artist, album: info.album, isPlaying: true,
-                         source: info.source, artworkURLString: info.artworkURLString)
+                         source: info.source, artworkURLString: info.artworkURLString, isFavorite: info.isFavorite)
     }
 
     private nonisolated enum ArtworkResult: Sendable {
@@ -736,11 +744,20 @@ class MusicPoller: NSObject {
                 end try
         """ : ""
         let artworkSuffix = source == .spotify ? " & \"|||\" & artURL" : ""
+        // Music: whether it's starred too (gold songs).
+        let favoriteBlock = source == .music ? """
+                set favText to ""
+                try
+                    set favText to (favorited of current track as string)
+                end try
+        """ : ""
+        let favoriteSuffix = source == .music ? " & \"|||\" & favText" : ""
         let src = """
         tell application "\(source.rawValue)"
             if player state is playing or player state is paused then
         \(artworkBlock)
-                return (name of current track) & "|||" & (artist of current track) & "|||" & (album of current track) & "|||" & (player state as string)\(artworkSuffix)
+        \(favoriteBlock)
+                return (name of current track) & "|||" & (artist of current track) & "|||" & (album of current track) & "|||" & (player state as string)\(artworkSuffix)\(favoriteSuffix)
             end if
         end tell
         return ""
@@ -750,8 +767,10 @@ class MusicPoller: NSObject {
         let p = out.components(separatedBy: "|||")
         guard p.count >= 4 else { return nil }
         let artURL = (source == .spotify && p.count >= 5 && !p[4].isEmpty) ? p[4] : nil
+        let favorite = source == .music && p.count >= 5 && p[4] == "true"
         return TrackInfo(title: p[0], artist: p[1], album: p[2],
-                         isPlaying: p[3] == "playing", source: source, artworkURLString: artURL)
+                         isPlaying: p[3] == "playing", source: source, artworkURLString: artURL,
+                         isFavorite: favorite)
     }
 
     /// Playback position and track length (both in seconds) for the lock-screen progress bar,
@@ -1285,8 +1304,10 @@ class MusicPoller: NSObject {
             d?.set(info.artist,    forKey: "trackArtist")
             d?.set(info.album,     forKey: "trackAlbum")
             d?.set(info.isPlaying, forKey: "isPlaying")
+            // Starred songs show in gold on the widget (no trophy: that's the Latin Grammy edition).
+            d?.set(info.isFavorite, forKey: "trackGolden")
         } else {
-            ["trackTitle", "trackArtist", "trackAlbum"].forEach { d?.removeObject(forKey: $0) }
+            ["trackTitle", "trackArtist", "trackAlbum", "trackGolden"].forEach { d?.removeObject(forKey: $0) }
             d?.set(false, forKey: "isPlaying")
         }
     }

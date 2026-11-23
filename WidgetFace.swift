@@ -34,6 +34,15 @@ struct WidgetFaceModel {
     var growsWhenIdle: Bool
     /// 12-hour time with AM/PM beside the city, instead of 24-hour.
     var uses12Hour: Bool
+    /// A highlighted song is up (one you've starred in Apple Music): the title turns gold and the
+    /// widget gets a fine gold edge (see `WidgetGoldEdge`).
+    var isGolden: Bool = false
+    /// Adds a small trophy before the gold title (the Latin Grammy edition only).
+    var showsTrophy: Bool = false
+
+    /// The gold of the lock screen and saver (`CoverGlow.gold`), in two tones for a sheen.
+    static let goldLight = Color(red: 1.0, green: 0.86, blue: 0.5)
+    static let goldDeep = Color(red: 0.86, green: 0.62, blue: 0.22)
 
     var hasSong: Bool { !title.isEmpty }
 
@@ -361,10 +370,24 @@ struct WidgetSongText: View {
 
     var body: some View {
         let text = VStack(alignment: alignment, spacing: 2) {
-            Text(model.title)
-                .font(.system(size: titleSize, weight: .semibold))
-                .foregroundColor(.white)
-                .lineLimit(1)
+            if model.isGolden {
+                HStack(spacing: 4) {
+                    if model.showsTrophy {
+                        Image(systemName: "trophy.fill")
+                            .font(.system(size: titleSize - 1, weight: .semibold))
+                    }
+                    Text(model.title)
+                        .font(.system(size: titleSize, weight: .semibold))
+                        .lineLimit(1)
+                }
+                .foregroundStyle(LinearGradient(colors: [WidgetFaceModel.goldLight, WidgetFaceModel.goldDeep],
+                                                startPoint: .top, endPoint: .bottom))
+            } else {
+                Text(model.title)
+                    .font(.system(size: titleSize, weight: .semibold))
+                    .foregroundColor(.white)
+                    .lineLimit(1)
+            }
             if !model.artist.isEmpty {
                 Text(model.artist)
                     .font(.system(size: artistSize))
@@ -448,5 +471,23 @@ struct PositionedImage: View {
         let usable = span - 2 * edgeMargin
         if usable <= 0 { return -span / 2 }            // not enough room: center it
         return -(edgeMargin + usable * CGFloat(pos))
+    }
+}
+
+
+/// A fine gold line along the widget's edge, with a soft glow inside it, for a highlighted
+/// song. Drawn over the backdrop, so it follows the widget's own rounded shape.
+struct WidgetGoldEdge: View {
+    var body: some View {
+        ZStack {
+            ContainerRelativeShape()
+                .strokeBorder(WidgetFaceModel.goldDeep.opacity(0.55), lineWidth: 6)
+                .blur(radius: 6)
+            ContainerRelativeShape()
+                .strokeBorder(LinearGradient(colors: [WidgetFaceModel.goldLight, WidgetFaceModel.goldDeep],
+                                             startPoint: .topLeading, endPoint: .bottomTrailing),
+                              lineWidth: 1.2)
+        }
+        .allowsHitTesting(false)
     }
 }
