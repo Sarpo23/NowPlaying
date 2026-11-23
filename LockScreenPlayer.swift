@@ -80,8 +80,8 @@ final class LockScreenPlayer {
     private var panels: [NSPanel] = []
     private var isLocked = false
     private var screensAsleep = false
-    /// Set when the MacBook, with no monitor attached, wakes up locked (lid opened after the
-    /// saver): the user wants the plain lock screen there — their own desktop picture, no
+    /// Set when the displays wake up while locked (lid opened, or woken after sleeping from
+    /// being idle): the user wants the plain lock screen then — their own desktop picture, no
     /// card, no cover — until unlock.
     private var plainLockScreenUntilUnlock = false
     /// The card only shows on a lock that involved the screen saver (the Mac locked itself
@@ -162,7 +162,9 @@ final class LockScreenPlayer {
     private func setScreensAsleep(_ asleep: Bool) {
         guard asleep != screensAsleep else { return }
         screensAsleep = asleep
-        if !asleep && isLocked && !Self.hasExternalDisplay() { plainLockScreenUntilUnlock = true }
+        // Waking locked displays (lid opened, or the screen woken after it slept from being idle)
+        // gives the plain lock screen, like waking from a manual sleep: no card, no cover.
+        if !asleep && isLocked { plainLockScreenUntilUnlock = true }
         // Nothing to watch while the displays are dark; waking resets the controls anyway.
         if asleep {
             saverWatchTimer?.invalidate()
@@ -173,14 +175,6 @@ final class LockScreenPlayer {
         if !asleep && model.hidesControls { setSaverRunning(false) }
         updateResyncTimer()
         updateVisibility()
-    }
-
-    private static func hasExternalDisplay() -> Bool {
-        NSScreen.screens.contains { screen in
-            guard let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber
-            else { return false }
-            return CGDisplayIsBuiltin(number.uint32Value) == 0
-        }
     }
 
     private static func screenIsLocked() -> Bool {
@@ -370,6 +364,15 @@ final class LockScreenPlayer {
 
     // MARK: Window
 
+    /// Decides whether the card (and the cover wallpaper) is up. The rules, as the user chose
+    /// them (see also CLAUDE.md):
+    /// - locked, setting on, and a song that's playing or only briefly paused;
+    /// - the lock involved the screen saver (`lockInvolvedSaver`) — a lock by hand keeps the
+    ///   plain lock screen;
+    /// - the displays haven't slept and woken since the lock (`plainLockScreenUntilUnlock`) —
+    ///   after that the user wants their own wallpaper, as after waking from a manual sleep;
+    /// - shown only while the displays are awake.
+    /// Called on every relevant change (lock, saver, track, displays), so it must stay cheap.
     private func updateVisibility() {
         let active = isLocked && isEnabled && (lockInvolvedSaver || isPreview) && !plainLockScreenUntilUnlock
             && poller.activeTrack != nil

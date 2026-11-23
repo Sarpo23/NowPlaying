@@ -52,11 +52,11 @@ The card shows only when **all** hold (`LockScreenPlayer.updateVisibility`):
 2. **The lock involved the screen saver** (`lockInvolvedSaver`): the saver locked the Mac (idle,
    or started by hand — password is required immediately, so the saver always locks) or the
    saver started while locked. **A manual lock (Lock Screen button / shortcut) → plain lock screen.**
-3. **Not woken up without a monitor** (`plainLockScreenUntilUnlock`): when the MacBook has no
-   external display and its screen wakes while locked (lid opened after the saver), the user wants
-   the plain lock screen — their own wallpaper, no card, no cover — until unlock.
-   (Extending this to every wake, and hiding the saver's content until a real start, were tried on
-   23 Nov and reverted at the user's request — kept in `git stash`.)
+3. **The displays haven't woken up since the lock** (`plainLockScreenUntilUnlock`): after the
+   screen slept (lid closed, or idle display sleep from the saver) and woke again — with or
+   without the ASUS — the user wants the plain lock screen: their own wallpaper, no card, no
+   cover, like waking from a manual sleep. (Hiding the *saver's* content after a sleep was tried
+   on 23 Nov and reverted — kept in `git stash`; only this lock-screen rule stayed.)
 
 While the saver runs the card hides its buttons; they come back on any mouse/key input or display
 wake, because **macOS only posts `screensaver.didstop` at unlock** while locked.
