@@ -591,7 +591,18 @@ class MusicPoller: NSObject {
                         }
                     }
                 } else {
-                    self.nextArtAttempt = .distantFuture  // out of retries for this track
+                    // Past the stepped schedule: keep looking once a minute for as long as the
+                    // song is up (it used to stop here and leave the old cover for good).
+                    let delay = Self.artworkRetryDelays.last ?? 60
+                    self.nextArtAttempt = Date().addingTimeInterval(delay)
+                    self.artRetryTask?.cancel()
+                    self.artRetryTask = Task { [weak self] in
+                        try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+                        guard !Task.isCancelled else { return }
+                        if let self, let current = self.current {
+                            self.chaseArtwork(for: current)
+                        }
+                    }
                 }
             }
         }
@@ -802,6 +813,9 @@ class MusicPoller: NSObject {
     /// asset often isn't loaded for a beat, so a couple of quick retries land the real
     /// cover without having to wait for the next poll or fall back to the network.
     private nonisolated static let localArtworkRetries = 3
+    /// How many times, and how far apart, the Now Playing service is asked per attempt.
+    private nonisolated static let nowPlayingAsks = 5
+    private nonisolated static let nowPlayingAskDelay: UInt64 = 400_000_000  // 0.4 s
     private nonisolated static let localArtworkRetryDelay: UInt64 = 250_000_000  // 0.25 s
 
     /// Tries to get a real cover for the track: first the local Apple Music artwork
@@ -855,16 +869,26 @@ class MusicPoller: NSObject {
         //    publishes it here. Only taken when it's for this song; and if it's the cover
         //    already up while the album has changed, it's the last song's still lingering,
         //    so it's asked for again in a moment.
-        if let published = nowPlayingArtwork(to: tmp),
-           textMatches(published.title, title), textMatches(published.artist, artist),
-           isUsableArtwork(at: tmp) {
+        //    Right after a song change the service can still be on the previous song, or not
+        //    have the picture yet, for a second or two — so it's asked a few times in a row
+        //    here instead of once (a single ask left many streamed songs on the old cover).
+        var lastAnswer = "no answer"
+        for ask in 0..<nowPlayingAsks {
+            if ask > 0 { try? await Task.sleep(nanoseconds: nowPlayingAskDelay) }
+            guard let published = nowPlayingArtwork(to: tmp) else { continue }
+            lastAnswer = "\(published.title) — \(published.artist), \(published.hasArtwork ? "with" : "no") artwork"
+            guard published.hasArtwork,
+                  textMatches(published.title, title), textMatches(published.artist, artist),
+                  isUsableArtwork(at: tmp) else { continue }
             let result = install(tmp, to: url)
             let stale = result == .unchanged && installedAlbum.map { !$0.isEmpty && !album.isEmpty && !textMatches($0, album) } == true
             if result != .failed, !stale {
-                artLog.debug("now-playing artwork ok for \(title, privacy: .public)")
+                artLog.debug("now-playing artwork ok for \(title, privacy: .public) (ask \(ask))")
                 return (result, false)
             }
+            lastAnswer += stale ? " (previous cover still up)" : " (install failed)"
         }
+        artLog.notice("now-playing service for \(title, privacy: .public): \(lastAnswer, privacy: .public)")
         try? FileManager.default.removeItem(at: tmp)
 
         // 3. Fallback: the public iTunes catalog — by song first, then by album.
@@ -1015,7 +1039,7 @@ class MusicPoller: NSObject {
     /// 15.4 that service only answers platform binaries, so the asking is done by
     /// /usr/bin/perl, which is one, with a small library of ours loaded into it
     /// (NowPlayingArtworkHelper/). A quarter of a second; given up after four.
-    private nonisolated static func nowPlayingArtwork(to file: URL) -> (title: String, artist: String)? {
+    private nonisolated static func nowPlayingArtwork(to file: URL) -> (title: String, artist: String, hasArtwork: Bool)? {
         guard let script = Bundle.main.url(forResource: "now-playing-artwork", withExtension: "pl"),
               let library = Bundle.main.url(forResource: "libNowPlayingArtwork", withExtension: "dylib")
         else { return nil }
@@ -1034,9 +1058,8 @@ class MusicPoller: NSObject {
         process.waitUntilExit()
         timeout.cancel()
         guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              json["artwork"] as? Bool == true,
               let title = json["title"] as? String else { return nil }
-        return (title, json["artist"] as? String ?? "")
+        return (title, json["artist"] as? String ?? "", json["artwork"] as? Bool == true)
     }
 
     private nonisolated static func install(_ tmp: URL, to url: URL) -> ArtworkResult {
