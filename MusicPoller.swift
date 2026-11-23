@@ -101,6 +101,14 @@ class MusicPoller: NSObject {
         return TimeInterval(minutes > 0 ? minutes : 30) * 60
     }
     nonisolated static let idleMinutesKey = "idleMinutes"
+
+    /// Settings → Widget → "Cover": "song" (default) for the song's own cover, the one the
+    /// player shows; "album" for the album's cover from the library (Apple Music). The two
+    /// differ for singles that sit inside an album in the library.
+    nonisolated static let coverStyleKey = "coverStyle"
+    nonisolated static var prefersAlbumCover: Bool { groupDefaults?.string(forKey: coverStyleKey) == "album" }
+    /// Posted by Settings when the cover style changes, so the current cover is fetched again.
+    static let coverStyleDidChange = Notification.Name("samuel.NowPlaying.coverStyleDidChange")
     /// When playback last stopped; nil while playing.
     private(set) var pausedSince: Date?
     private var pausedTrack: TrackKey?
@@ -138,6 +146,15 @@ class MusicPoller: NSObject {
     }
 
     func start() {
+        NotificationCenter.default.addObserver(forName: Self.coverStyleDidChange, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, let current = self.current else { return }
+                // Fetch the current song's cover again, the other way.
+                self.lastArtTrack = nil
+                self.artChaseTrack = nil
+                self.chaseArtwork(for: current)
+            }
+        }
         listenForCommands()
         listenForPlayerChanges()
         poll()
@@ -889,8 +906,10 @@ class MusicPoller: NSObject {
         switch info.source {
         case .music:
             // 1. What the player shows (`nowPlayingCover`), if the service already has this song:
-            //    one quick ask, so the widget isn't kept waiting.
-            if let result = await nowPlayingCover(for: info, to: url, asks: 1, installedAlbum: installedAlbum) {
+            //    one quick ask, so the widget isn't kept waiting. Skipped when the user prefers
+            //    the album's cover (Settings → Widget → Cover).
+            let wantsAlbum = prefersAlbumCover
+            if !wantsAlbum, let result = await nowPlayingCover(for: info, to: url, asks: 1, installedAlbum: installedAlbum) {
                 return (result, false, false)
             }
             // 2. Local Apple Music artwork (the library album's; no network). Shown straight away;
@@ -903,7 +922,7 @@ class MusicPoller: NSObject {
                     let result = install(tmp, to: url)
                     if result != .failed {
                         artLog.debug("local artwork ok for \(title, privacy: .public) (attempt \(attempt))")
-                        return (result, false, true)
+                        return (result, false, !wantsAlbum)
                     }
                 }
                 try? FileManager.default.removeItem(at: tmp)

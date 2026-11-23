@@ -92,6 +92,7 @@ struct SettingsView: View {
     @State private var backgroundImage: NSImage?
     @State private var backgroundPosX: Double
     @State private var backgroundPosY: Double
+    @State private var coverStyle: String
     @State private var lockScreenPlayer: Bool
     @State private var lockScreenWallpaper: Bool
     @State private var saverMotion: Bool
@@ -152,6 +153,7 @@ struct SettingsView: View {
         _backgroundImage = State(wrappedValue: SettingsView.backgroundURL.flatMap { NSImage(contentsOf: $0) })
         _backgroundPosX = State(wrappedValue: (d.object(forKey: "backgroundPosX") as? Double) ?? 0.5)
         _backgroundPosY = State(wrappedValue: (d.object(forKey: "backgroundPosY") as? Double) ?? 0.5)
+        _coverStyle = State(wrappedValue: d.string(forKey: MusicPoller.coverStyleKey) ?? "song")
         _lockScreenPlayer = State(wrappedValue: (d.object(forKey: LockScreenPlayer.enabledKey) as? Bool) ?? true)
         _lockScreenWallpaper = State(wrappedValue: (d.object(forKey: LockScreenPlayer.wallpaperEnabledKey) as? Bool) ?? true)
         _saverMotion = State(wrappedValue: ScreenSaverBridge.motionEnabled)
@@ -248,6 +250,21 @@ struct SettingsView: View {
                 Section("Cities") {
                     cityRow(label: $city1Label, zone: $city1Zone)
                     cityRow(label: $city2Label, zone: $city2Zone)
+                }
+
+                Section {
+                    Picker("Cover", selection: $coverStyle) {
+                        Text("Song").tag("song")
+                        Text("Album").tag("album")
+                    }
+                    .pickerStyle(.segmented)
+                    .onChange(of: coverStyle) { _, _ in saveCoverStyle() }
+                } footer: {
+                    Text(coverStyle == "song"
+                         ? "The song's own cover, as the player shows it. Used by the widget, the screen saver and the Lock Screen."
+                         : "The album's cover from your library, even for singles that have their own. Used by the widget, the screen saver and the Lock Screen.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
                 }
 
                 Section("Background") {
@@ -492,6 +509,12 @@ struct SettingsView: View {
         SettingsView.store.set(idleMinutes, forKey: MusicPoller.idleMinutesKey)
         NotificationCenter.default.post(name: ScreenSaverBridge.saverSettingsDidChange, object: nil)
         WidgetCenter.shared.reloadAllTimelines()
+    }
+
+    /// Stores which cover to use (the song's or the album's) and fetches the current one again.
+    private func saveCoverStyle() {
+        SettingsView.store.set(coverStyle, forKey: MusicPoller.coverStyleKey)
+        NotificationCenter.default.post(name: MusicPoller.coverStyleDidChange, object: nil)
     }
 
     private func saveSaverMotion() {
