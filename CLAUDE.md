@@ -86,6 +86,15 @@ On 19 Nov a stuck ASUS cover upset the user — be careful here.
   keyboard Play key resumes **that** song (otherwise it went to e.g. a paused YouTube tab).
 - Never draws its own card while the Mac is locked (the app's panel covers that spot).
 
+## Gold for starred songs
+
+Songs starred in Apple Music (`TrackInfo.isFavorite`, read with the track) get the gold look:
+gold glow/bar/title on the card (`LockScreenModel.isGolden`, `CoverAssets.goldGlow`), the saver's
+`GoldHaloView` (static, rasterised — only costs while shown), and the widget's gold title +
+`WidgetGoldEdge` (group key `trackGolden`). Spotify can't tell liked songs. The branch
+`latin-grammy-gold` (a gift version for the user's cousin; never merge it into main) adds Latin
+Grammy winners (`LatinGrammy.swift`) and a trophy (`showsTrophy`, key `trackTrophy`).
+
 ## Things the user explicitly does NOT want
 
 - Keeping the display awake on the lock screen. A neutral placeholder cover (wants the real one).
