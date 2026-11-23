@@ -10,8 +10,9 @@ import Foundation
 /// To refresh it, re-run the Wikidata query (Latin Grammy Awards = Q921469; awards reached through
 /// P31/P279/P361; recipients via P166, plus P175 performers of winning works) and regenerate.
 enum LatinGrammy {
-    /// Winners Wikidata lacks (normalised).
-    static let extra: Set<String> = ["maluma"]
+    /// Winners Wikidata lacks (normalised). Vibarco: Latin Grammy as songwriter for
+    /// CA7RIEL & Paco Amoroso (added at the user's request).
+    static let extra: Set<String> = ["maluma", "vibarco"]
 
     /// Lowercase ASCII words separated by single spaces: "Rosalía" → "rosalia", "J. Balvin" → "j balvin".
     static func normalize(_ text: String) -> String {
