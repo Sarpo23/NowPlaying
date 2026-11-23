@@ -576,8 +576,11 @@ class MusicPoller: NSObject {
                         self.flushPendingReload()
                     }
                 }
+                // `artAttempts` can be back at 0 here: skipping away and back to this song while its
+                // fetch was in flight restarts the count (see the top of this function). Indexing
+                // the delays with it then crashed the app (23 Nov, "Index out of range").
                 if self.artAttempts <= Self.artworkRetryDelays.count {
-                    let delay = Self.artworkRetryDelays[self.artAttempts - 1]
+                    let delay = Self.artworkRetryDelays[max(self.artAttempts, 1) - 1]
                     self.nextArtAttempt = Date().addingTimeInterval(delay)
                     self.artRetryTask?.cancel()
                     self.artRetryTask = Task { [weak self] in
