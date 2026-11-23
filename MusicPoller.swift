@@ -527,7 +527,7 @@ class MusicPoller: NSObject {
         let installedAlbum = lastArtAlbum
         let shouldPlaceFallback = attempt == Self.placeholderAfterAttempts
         Task {
-            let (result, catalogWasEmpty) = await Task.detached(priority: .userInitiated) {
+            let (result, catalogWasEmpty, fromLibrary) = await Task.detached(priority: .userInitiated) {
                 await MusicPoller.acquireArtwork(info, to: url, useCatalog: useCatalog,
                                                  localRetries: localRetries, installedAlbum: installedAlbum)
             }.value
@@ -558,6 +558,7 @@ class MusicPoller: NSObject {
                 self.lastArtURL = info.artworkURLString
                 self.reloadWidget()
                 self.updateHandlers.forEach { $0(self.current) }
+                if fromLibrary { self.refineFromNowPlaying(info, at: url) }
             case .unchanged:
                 self.artRetryTask?.cancel()
                 self.artRetryTask = nil
@@ -605,6 +606,23 @@ class MusicPoller: NSObject {
                     }
                 }
             }
+        }
+    }
+
+    /// After the library's cover went up for a song, keep asking the Now Playing service for a
+    /// few seconds: if the player shows a different cover for it (a single's own artwork vs.
+    /// the library album's), put that one up instead. The library cover is shown first so the
+    /// widget isn't held back by the service's delay after a song change.
+    private func refineFromNowPlaying(_ info: TrackInfo, at url: URL) {
+        let installedAlbum = info.album
+        Task {
+            let result = await Task.detached(priority: .utility) {
+                await MusicPoller.nowPlayingCover(for: info, to: url, asks: MusicPoller.nowPlayingAsks,
+                                                  installedAlbum: installedAlbum)
+            }.value
+            guard result == .updated, info.key == self.current?.key else { return }
+            self.reloadWidget()
+            self.updateHandlers.forEach { $0(self.current) }
         }
     }
 
@@ -815,60 +833,69 @@ class MusicPoller: NSObject {
     private nonisolated static let localArtworkRetries = 3
     /// How many times, and how far apart, the Now Playing service is asked per attempt.
     private nonisolated static let nowPlayingAsks = 5
-    private nonisolated static let nowPlayingAskDelay: UInt64 = 400_000_000  // 0.4 s
+    private nonisolated static let nowPlayingAskDelay: UInt64 = 250_000_000  // 0.25 s
     private nonisolated static let localArtworkRetryDelay: UInt64 = 250_000_000  // 0.25 s
 
     /// Tries to get a real cover for the track: first the local Apple Music artwork
     /// (retried briefly on the first attempt to absorb album-start load delay), then the
     /// system Now Playing service, and if needed the public iTunes catalog. Leaves existing
     /// files untouched if the new cover is visually identical to the current one.
+    /// The cover the player itself is showing, from the system's Now Playing service, installed
+    /// at `url` when it's for `info`'s song — asked `asks` times, `nowPlayingAskDelay` apart.
+    /// nil when it didn't come. For Apple Music this is preferred over the library's artwork:
+    /// AppleScript hands back the library album's cover, which can differ from the song's own
+    /// cover the player shows (23 Nov: RE FORRO showed the FREE SPIRITS album cover).
+    private static nonisolated func nowPlayingCover(for info: TrackInfo, to url: URL, asks: Int,
+                                                    installedAlbum: String?) async -> ArtworkResult? {
+        let title = info.title, artist = info.artist, album = info.album
+        let tmp = url.deletingLastPathComponent().appendingPathComponent("artwork_np_\(UUID().uuidString).jpg")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        // Music
+        //    doesn't hand AppleScript the cover of a streamed song that isn't in the library
+        //    ("0 artworks"), and the catalog doesn't always have it either — but Music always
+        //    publishes it here. Only taken when it's for this song; and if it's the cover
+        //    already up while the album has changed, it's the last song's still lingering,
+        //    so it's asked for again in a moment.
+        //    Right after a song change the service can still be on the previous song, or not
+        //    have the picture yet, for a second or two — so it's asked a few times in a row
+        //    here instead of once (a single ask left many streamed songs on the old cover).
+        var lastAnswer = "no answer"
+        for ask in 0..<asks {
+            if ask > 0 { try? await Task.sleep(nanoseconds: nowPlayingAskDelay) }
+            guard let published = nowPlayingArtwork(to: tmp) else { continue }
+            lastAnswer = "\(published.title) — \(published.artist), \(published.hasArtwork ? "with" : "no") artwork"
+            guard published.hasArtwork,
+                  textMatches(published.title, title), textMatches(published.artist, artist),
+                  isUsableArtwork(at: tmp) else { continue }
+            let result = install(tmp, to: url)
+            let stale = result == .unchanged && installedAlbum.map { !$0.isEmpty && !album.isEmpty && !textMatches($0, album) } == true
+            if result != .failed, !stale {
+                artLog.debug("now-playing artwork ok for \(title, privacy: .public) (ask \(ask))")
+                return result
+            }
+            lastAnswer += stale ? " (previous cover still up)" : " (install failed)"
+        }
+        if asks > 1 { artLog.notice("now-playing service for \(title, privacy: .public): \(lastAnswer, privacy: .public)") }
+        return nil
+    }
+
     private static nonisolated func acquireArtwork(_ info: TrackInfo, to url: URL, useCatalog: Bool = true,
                                                    localRetries: Int = localArtworkRetries,
-                                                   installedAlbum: String? = nil) async -> (result: ArtworkResult, catalogEmpty: Bool) {
+                                                   installedAlbum: String? = nil) async -> (result: ArtworkResult, catalogEmpty: Bool, fromLibrary: Bool) {
         let title = info.title, artist = info.artist, album = info.album
         let tmp = url.deletingLastPathComponent().appendingPathComponent("artwork_tmp_\(UUID().uuidString).jpg")
         defer { try? FileManager.default.removeItem(at: tmp) }
 
-        // The cover the player itself is showing, from the system's Now Playing service — tried
-        // FIRST for Apple Music: AppleScript hands back the library album's artwork, which can
-        // differ from the song's own cover the player shows (23 Nov: RE FORRO showed the
-        // FREE SPIRITS album cover while Music and Vorssaint showed the single's).
-        func nowPlayingCover() async -> ArtworkResult? {
-            // The system's Now Playing service: the very picture the player is showing. Music
-            //    doesn't hand AppleScript the cover of a streamed song that isn't in the library
-            //    ("0 artworks"), and the catalog doesn't always have it either — but Music always
-            //    publishes it here. Only taken when it's for this song; and if it's the cover
-            //    already up while the album has changed, it's the last song's still lingering,
-            //    so it's asked for again in a moment.
-            //    Right after a song change the service can still be on the previous song, or not
-            //    have the picture yet, for a second or two — so it's asked a few times in a row
-            //    here instead of once (a single ask left many streamed songs on the old cover).
-            var lastAnswer = "no answer"
-            for ask in 0..<nowPlayingAsks {
-                if ask > 0 { try? await Task.sleep(nanoseconds: nowPlayingAskDelay) }
-                guard let published = nowPlayingArtwork(to: tmp) else { continue }
-                lastAnswer = "\(published.title) — \(published.artist), \(published.hasArtwork ? "with" : "no") artwork"
-                guard published.hasArtwork,
-                      textMatches(published.title, title), textMatches(published.artist, artist),
-                      isUsableArtwork(at: tmp) else { continue }
-                let result = install(tmp, to: url)
-                let stale = result == .unchanged && installedAlbum.map { !$0.isEmpty && !album.isEmpty && !textMatches($0, album) } == true
-                if result != .failed, !stale {
-                    artLog.debug("now-playing artwork ok for \(title, privacy: .public) (ask \(ask))")
-                    return result
-                }
-                lastAnswer += stale ? " (previous cover still up)" : " (install failed)"
-            }
-            artLog.notice("now-playing service for \(title, privacy: .public): \(lastAnswer, privacy: .public)")
-            try? FileManager.default.removeItem(at: tmp)
-            return nil
-        }
-
         switch info.source {
         case .music:
-            // 1. What the player shows (see above).
-            if let result = await nowPlayingCover() { return (result, false) }
-            // 2. Local Apple Music artwork (the library album's; no network).
+            // 1. What the player shows (`nowPlayingCover`), if the service already has this song:
+            //    one quick ask, so the widget isn't kept waiting.
+            if let result = await nowPlayingCover(for: info, to: url, asks: 1, installedAlbum: installedAlbum) {
+                return (result, false, false)
+            }
+            // 2. Local Apple Music artwork (the library album's; no network). Shown straight away;
+            //    the caller then keeps asking the service for a few seconds and swaps in the
+            //    player's cover if it turns out different (`refineFromNowPlaying`).
             for attempt in 0..<max(localRetries, 1) {
                 // Only trust the write if the artwork still belongs to the track we were asked
                 // about — guards against the current track advancing mid-poll.
@@ -876,7 +903,7 @@ class MusicPoller: NSObject {
                     let result = install(tmp, to: url)
                     if result != .failed {
                         artLog.debug("local artwork ok for \(title, privacy: .public) (attempt \(attempt))")
-                        return (result, false)
+                        return (result, false, true)
                     }
                 }
                 try? FileManager.default.removeItem(at: tmp)
@@ -894,12 +921,16 @@ class MusicPoller: NSObject {
                 let result = install(tmp, to: url)
                 if result != .failed {
                     artLog.debug("spotify artwork ok for \(title, privacy: .public)")
-                    return (result, false)
+                    return (result, false, false)
                 }
             }
             try? FileManager.default.removeItem(at: tmp)
-            // 2. What the player shows.
-            if let result = await nowPlayingCover() { return (result, false) }
+        }
+
+        // Not in the library (a streamed song: "0 artworks") or no Spotify URL: wait a moment
+        // for the service to have this song's picture.
+        if let result = await nowPlayingCover(for: info, to: url, asks: nowPlayingAsks, installedAlbum: installedAlbum) {
+            return (result, false, false)
         }
 
         // 3. Fallback: the public iTunes catalog — by song first, then by album.
@@ -911,7 +942,7 @@ class MusicPoller: NSObject {
                 let result = install(tmp, to: url)
                 if result != .failed {
                     artLog.debug("iTunes artwork ok for \(title, privacy: .public)")
-                    return (result, false)
+                    return (result, false, false)
                 }
             } else {
                 catalogEmpty = lookup.empty
@@ -919,7 +950,7 @@ class MusicPoller: NSObject {
         }
 
         artLog.notice("no artwork found for \(title, privacy: .public) by \(artist, privacy: .public) — keeping previous cover")
-        return (.failed, catalogEmpty)
+        return (.failed, catalogEmpty, false)
     }
 
     /// True if the file at `url` is a real, decodable image of a sensible size. Guards
