@@ -240,6 +240,7 @@ final class LockScreenPlayer {
         saverWatchTimer = nil
         saverStartedAt = running ? Date() : nil
         if running { watchForSaverDismissal() }
+        if running { setShowsOutputs(false) }   // the list goes with the buttons
         guard running != model.hidesControls else { return }
         lockLog.notice("saver running \(running, privacy: .public) -> controls \(running ? "hidden" : "shown", privacy: .public)")
         withAnimation(.smooth(duration: 0.4)) { model.hidesControls = running }
@@ -276,7 +277,7 @@ final class LockScreenPlayer {
         model.album     = info.album
         model.isPlaying = info.isPlaying
         model.source    = info.source
-        model.isGolden  = info.isFavorite
+        model.isGolden  = MusicPoller.showsGold(favorite: info.isFavorite)
         if trackChanged {
             progressGeneration += 1
             model.isFavorite = nil
@@ -337,7 +338,7 @@ final class LockScreenPlayer {
             model.duration     = progress.duration
             model.positionDate = Date()
             model.isFavorite   = progress.favorite
-            if let favorite = progress.favorite { model.isGolden = favorite }
+            if let favorite = progress.favorite { model.isGolden = MusicPoller.showsGold(favorite: favorite) }
         }
     }
 
@@ -360,8 +361,77 @@ final class LockScreenPlayer {
             progressGeneration += 1
             let favorite = !(model.isFavorite ?? false)
             model.isFavorite = favorite
-            model.isGolden = favorite   // starring turns the card gold right away
+            model.isGolden = MusicPoller.showsGold(favorite: favorite)   // starring turns it gold right away
             poller.setFavorite(favorite)
+        case .toggleOutputs:
+            if model.showsOutputs {
+                setShowsOutputs(false)
+                return
+            }
+            // The Mac's own outputs at once; Music's AirPlay devices join a moment later
+            // (asking Music takes a fraction of a second).
+            model.outputs = Self.audioOutputs(airPlay: [])
+            setShowsOutputs(true)
+            Task {
+                let airPlay = await Task.detached(priority: .userInitiated) { MusicPoller.airPlayDevices() }.value
+                guard self.model.showsOutputs else { return }
+                self.model.outputs = Self.audioOutputs(airPlay: airPlay)
+            }
+        case .selectOutput(let id):
+            setShowsOutputs(false)
+            if id.hasPrefix("ap:") {
+                let persistentID = String(id.dropFirst(3))
+                Task.detached(priority: .userInitiated) { MusicPoller.selectAirPlayDevice(persistentID) }
+                model.outputSymbol = "airplay.audio"
+            } else if let device = UInt32(id.dropFirst(3)) {
+                Self.makeDefaultOutput(device)
+                // And Music back on the Mac, if it was playing to an AirPlay device.
+                Task.detached(priority: .userInitiated) {
+                    if MusicPoller.airPlayDevices().contains(where: { $0.selected }) {
+                        MusicPoller.selectAirPlayDevice(nil)
+                    }
+                }
+                model.outputSymbol = Self.outputDeviceSymbol()
+            }
+        }
+    }
+
+    // MARK: Output list
+
+    /// Full-screen, nearly invisible panels behind the card while the output list is open, so a
+    /// click anywhere on the screen — the moving backdrop included, which belongs to the lock
+    /// screen and never reaches the app — closes the list. Gone as soon as it closes, so they
+    /// never stand in the way of the password field.
+    private var outputCatchers: [NSPanel] = []
+
+    private func setShowsOutputs(_ shows: Bool) {
+        if model.showsOutputs != shows { model.showsOutputs = shows }
+        if shows, outputCatchers.isEmpty, !panels.isEmpty {
+            for screen in NSScreen.screens {
+                let catcher = NSPanel(contentRect: screen.frame, styleMask: [.borderless, .nonactivatingPanel],
+                                      backing: .buffered, defer: false)
+                catcher.isOpaque = false
+                catcher.backgroundColor = .clear
+                catcher.hasShadow = false
+                catcher.level = isPreview ? .floating : .screenSaver
+                catcher.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenAuxiliary]
+                catcher.isReleasedWhenClosed = false
+                catcher.hidesOnDeactivate = false
+                catcher.animationBehavior = .none
+                catcher.contentView = ClickCatcherView { [weak self] in self?.setShowsOutputs(false) }
+                catcher.setFrame(screen.frame, display: true)
+                catcher.orderFrontRegardless()
+                if !isPreview { skyLight?.adopt(catcher) }
+                outputCatchers.append(catcher)
+            }
+            // The cards back on top of the catchers.
+            for panel in panels where panel.isVisible {
+                panel.orderFrontRegardless()
+                if !isPreview { skyLight?.adopt(panel) }
+            }
+        } else if !shows, !outputCatchers.isEmpty {
+            outputCatchers.forEach { $0.orderOut(nil); $0.contentView = nil }
+            outputCatchers = []
         }
     }
 
@@ -435,6 +505,7 @@ final class LockScreenPlayer {
     private func hide() {
         hideTask?.cancel()
         hideTask = nil
+        setShowsOutputs(false)
         guard !panels.isEmpty else { return }
         // Unlocking clears synchronously: the lock-screen space floats over the desktop too.
         if !isLocked {
@@ -501,14 +572,113 @@ final class LockScreenPlayer {
     /// Picks a symbol for the current default output device: its name tells AirPods models
     /// apart, its transport type the rest.
     static func outputDeviceSymbol() -> String {
+        guard let device = defaultOutputDevice() else { return "laptopcomputer" }
+        return symbol(for: device)
+    }
+
+    private static func defaultOutputDevice() -> AudioDeviceID? {
         var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultOutputDevice,
                                                  mScope: kAudioObjectPropertyScopeGlobal,
                                                  mElement: kAudioObjectPropertyElementMain)
         var device = AudioDeviceID(0)
         var size = UInt32(MemoryLayout<AudioDeviceID>.size)
         guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &device) == noErr
-        else { return "laptopcomputer" }
+        else { return nil }
+        return device
+    }
 
+    private static func deviceName(_ device: AudioDeviceID) -> String {
+        var address = AudioObjectPropertyAddress(mSelector: kAudioObjectPropertyName,
+                                                 mScope: kAudioObjectPropertyScopeGlobal,
+                                                 mElement: kAudioObjectPropertyElementMain)
+        var name: Unmanaged<CFString>?
+        var size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+        guard AudioObjectGetPropertyData(device, &address, 0, nil, &size, &name) == noErr else { return "" }
+        return name?.takeRetainedValue() as String? ?? ""
+    }
+
+    /// Every device the sound can go to right now (speakers, connected headphones, displays,
+    /// AirPlay…), for the card's output list. Hidden helper devices (aggregates, devices
+    /// apps create for themselves) are left out.
+    static func audioOutputs(airPlay: [(id: String, name: String, kind: String, selected: Bool)]) -> [AudioOutputChoice] {
+        var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDevices,
+                                                 mScope: kAudioObjectPropertyScopeGlobal,
+                                                 mElement: kAudioObjectPropertyElementMain)
+        var size: UInt32 = 0
+        guard AudioObjectGetPropertyDataSize(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size) == noErr
+        else { return [] }
+        var devices = [AudioDeviceID](repeating: 0, count: Int(size) / MemoryLayout<AudioDeviceID>.size)
+        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &devices) == noErr
+        else { return [] }
+        // Music playing to an AirPlay device means the Mac's own outputs aren't where it plays.
+        let playingElsewhere = airPlay.contains { $0.selected }
+        let current = playingElsewhere ? nil : defaultOutputDevice()
+        var choices: [AudioOutputChoice] = []
+        for device in devices {
+            var streams = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyStreams,
+                                                     mScope: kAudioDevicePropertyScopeOutput,
+                                                     mElement: kAudioObjectPropertyElementMain)
+            var streamSize: UInt32 = 0
+            guard AudioObjectGetPropertyDataSize(device, &streams, 0, nil, &streamSize) == noErr, streamSize > 0 else { continue }
+            var transport: UInt32 = 0
+            var transportSize = UInt32(MemoryLayout<UInt32>.size)
+            var transportAddress = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyTransportType,
+                                                              mScope: kAudioObjectPropertyScopeGlobal,
+                                                              mElement: kAudioObjectPropertyElementMain)
+            _ = AudioObjectGetPropertyData(device, &transportAddress, 0, nil, &transportSize, &transport)
+            if transport == kAudioDeviceTransportTypeAggregate || transport == kAudioDeviceTransportTypeAutoAggregate { continue }
+            var hidden: UInt32 = 0
+            var hiddenSize = UInt32(MemoryLayout<UInt32>.size)
+            var hiddenAddress = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyIsHidden,
+                                                           mScope: kAudioObjectPropertyScopeGlobal,
+                                                           mElement: kAudioObjectPropertyElementMain)
+            if AudioObjectGetPropertyData(device, &hiddenAddress, 0, nil, &hiddenSize, &hidden) == noErr, hidden != 0 { continue }
+            let name = deviceName(device)
+            guard !name.isEmpty else { continue }
+            choices.append(AudioOutputChoice(id: "ca:\(device)", name: name, symbol: symbol(for: device), isCurrent: device == current))
+        }
+        // Music's AirPlay devices, minus Bluetooth headphones already listed as the Mac's own.
+        let names = Set(choices.map { $0.name.lowercased() })
+        let repeated = Dictionary(grouping: airPlay, by: { $0.name.lowercased() }).filter { $0.value.count > 1 }.keys
+        for device in airPlay {
+            let kind = device.kind.lowercased()
+            if kind.contains("bluetooth"), names.contains(device.name.lowercased()) { continue }
+            let symbol: String
+            let label: String
+            switch true {
+            case kind.contains("homepod"):   symbol = "homepod.fill";       label = "HomePod"
+            case kind.contains("tv"):        symbol = "appletv.fill";       label = "Apple TV"
+            case kind.contains("bluetooth"): symbol = "headphones";         label = "Bluetooth"
+            default:                         symbol = "airplay.audio";      label = "AirPlay"
+            }
+            let safeSymbol = NSImage(systemSymbolName: symbol, accessibilityDescription: nil) != nil ? symbol : "airplay.audio"
+            choices.append(AudioOutputChoice(id: "ap:\(device.id)", name: device.name,
+                                             detail: repeated.contains(device.name.lowercased()) ? label : nil,
+                                             symbol: safeSymbol, isCurrent: device.selected))
+        }
+        // The one in use first, then by name.
+        return choices.sorted { ($0.isCurrent ? 0 : 1, $0.name) < ($1.isCurrent ? 0 : 1, $1.name) }
+    }
+
+    /// Sends music and system sounds to `device`, as choosing it in the Sound menu does.
+    static func makeDefaultOutput(_ device: AudioDeviceID) {
+        var id = device
+        let size = UInt32(MemoryLayout<AudioDeviceID>.size)
+        var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+                                                 mScope: kAudioObjectPropertyScopeGlobal,
+                                                 mElement: kAudioObjectPropertyElementMain)
+        let err = AudioObjectSetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, size, &id)
+        address.mSelector = kAudioHardwarePropertyDefaultSystemOutputDevice
+        _ = AudioObjectSetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, size, &id)
+        lockLog.notice("output set to \(deviceName(device), privacy: .public) (err \(err, privacy: .public))")
+    }
+
+    /// Picks a symbol for `device`: its name tells AirPods models apart, its transport the rest.
+    private static func symbol(for device: AudioDeviceID) -> String {
+        var address = AudioObjectPropertyAddress(mSelector: kAudioObjectPropertyName,
+                                                 mScope: kAudioObjectPropertyScopeGlobal,
+                                                 mElement: kAudioObjectPropertyElementMain)
+        var size: UInt32
         var name: Unmanaged<CFString>?
         size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
         address.mSelector = kAudioObjectPropertyName
@@ -848,6 +1018,24 @@ private final class LockScreenWallpaper {
 
 /// The lock screen owns the keyboard focus, so the panel never becomes key or active. Taking
 /// the first click lets the buttons respond to that click instead of swallowing it.
+/// Takes any click and reports it; drawn at ~1 % black, the least macOS still counts as a
+/// surface (clicks go through fully clear pixels).
+private final class ClickCatcherView: NSView {
+    private let onClick: () -> Void
+
+    init(onClick: @escaping () -> Void) {
+        self.onClick = onClick
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.backgroundColor = NSColor.black.withAlphaComponent(0.012).cgColor
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func mouseDown(with event: NSEvent) { onClick() }
+}
+
 private final class FirstMouseHostingView<Content: View>: NSHostingView<Content> {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 }

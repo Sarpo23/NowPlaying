@@ -126,6 +126,16 @@ class MusicPoller: NSObject {
     nonisolated static var prefersAlbumCover: Bool { groupDefaults?.string(forKey: coverStyleKey) == "album" }
     /// Posted by Settings when the cover style changes, so the current cover is fetched again.
     static let coverStyleDidChange = Notification.Name("samuel.NowPlaying.coverStyleDidChange")
+
+    /// Settings → Widget → "Gold for starred songs" (on unless switched off).
+    nonisolated static let goldForFavoritesKey = "goldForFavorites"
+    nonisolated static var goldForFavorites: Bool {
+        groupDefaults?.object(forKey: goldForFavoritesKey) as? Bool ?? true
+    }
+    /// A starred song shows in gold — when the setting allows it.
+    nonisolated static func showsGold(favorite: Bool) -> Bool { favorite && goldForFavorites }
+    /// Posted by Settings when that switch changes, so everything redraws with or without gold.
+    static let goldSettingDidChange = Notification.Name("samuel.NowPlaying.goldSettingDidChange")
     /// When playback last stopped; nil while playing.
     private(set) var pausedSince: Date?
     private var pausedTrack: TrackKey?
@@ -163,6 +173,15 @@ class MusicPoller: NSObject {
     }
 
     func start() {
+        NotificationCenter.default.addObserver(forName: Self.goldSettingDidChange, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                // Rewrite the widget's state and tell the lock screen and saver, gold or not.
+                Self.saveToGroup(self.current)
+                self.reloadWidget()
+                self.updateHandlers.forEach { $0(self.current) }
+            }
+        }
         NotificationCenter.default.addObserver(forName: Self.coverStyleDidChange, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self, let current = self.current else { return }
@@ -667,6 +686,39 @@ class MusicPoller: NSObject {
     // MARK: AppleScript & network helpers
 
     private nonisolated static let scriptLock = NSLock()
+
+    /// Music's AirPlay picker (other than this Mac): HomePods, Apple TVs, AirPlay speakers and
+    /// the Bluetooth headphones it can reach. Never launches Music.
+    nonisolated static func airPlayDevices() -> [(id: String, name: String, kind: String, selected: Bool)] {
+        guard isRunning(.music) else { return [] }
+        let out = runAppleScript("""
+        tell application "Music"
+            set out to ""
+            repeat with d in (every AirPlay device)
+                try
+                    if (available of d) and (kind of d as text) is not "computer" then
+                        set out to out & (persistent ID of d) & tab & (name of d) & tab & (kind of d as text) & tab & (selected of d as text) & linefeed
+                    end if
+                end try
+            end repeat
+            return out
+        end tell
+        """) ?? ""
+        return out.split(separator: "\n").compactMap { line in
+            let f = line.components(separatedBy: "\t")
+            guard f.count >= 4 else { return nil }
+            return (f[0], f[1], f[2], f[3] == "true")
+        }
+    }
+
+    /// Sends Music to the AirPlay device with this persistent ID — or, with nil, back to this Mac.
+    nonisolated static func selectAirPlayDevice(_ persistentID: String?) {
+        guard isRunning(.music) else { return }
+        // A list of one device: Music refuses a plain "every … whose" filter here.
+        let target = persistentID.map { "{first AirPlay device whose persistent ID is \"\($0)\"}" }
+            ?? "{first AirPlay device whose kind is computer}"
+        _ = runAppleScript("tell application \"Music\" to set current AirPlay devices to \(target)")
+    }
 
     /// Runs an AppleScript and returns its text result, or nil on error. NSAppleScript isn't
     /// safe to use from several threads at once, and a button tap, a change event and an
@@ -1305,7 +1357,7 @@ class MusicPoller: NSObject {
             d?.set(info.album,     forKey: "trackAlbum")
             d?.set(info.isPlaying, forKey: "isPlaying")
             // Starred songs show in gold on the widget (no trophy: that's the Latin Grammy edition).
-            d?.set(info.isFavorite, forKey: "trackGolden")
+            d?.set(showsGold(favorite: info.isFavorite), forKey: "trackGolden")
         } else {
             ["trackTitle", "trackArtist", "trackAlbum", "trackGolden"].forEach { d?.removeObject(forKey: $0) }
             d?.set(false, forKey: "isPlaying")
