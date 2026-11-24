@@ -93,6 +93,7 @@ struct SettingsView: View {
     @State private var backgroundPosX: Double
     @State private var backgroundPosY: Double
     @State private var coverStyle: String
+    @State private var goldForFavorites: Bool
     @State private var lockScreenPlayer: Bool
     @State private var lockScreenWallpaper: Bool
     @State private var saverMotion: Bool
@@ -154,6 +155,7 @@ struct SettingsView: View {
         _backgroundPosX = State(wrappedValue: (d.object(forKey: "backgroundPosX") as? Double) ?? 0.5)
         _backgroundPosY = State(wrappedValue: (d.object(forKey: "backgroundPosY") as? Double) ?? 0.5)
         _coverStyle = State(wrappedValue: d.string(forKey: MusicPoller.coverStyleKey) ?? "song")
+        _goldForFavorites = State(wrappedValue: MusicPoller.goldForFavorites)
         _lockScreenPlayer = State(wrappedValue: (d.object(forKey: LockScreenPlayer.enabledKey) as? Bool) ?? true)
         _lockScreenWallpaper = State(wrappedValue: (d.object(forKey: LockScreenPlayer.wallpaperEnabledKey) as? Bool) ?? true)
         _saverMotion = State(wrappedValue: ScreenSaverBridge.motionEnabled)
@@ -263,6 +265,15 @@ struct SettingsView: View {
                     Text(coverStyle == "song"
                          ? "The song's own cover, as the player shows it. Used by the widget, the screen saver and the Lock Screen."
                          : "The album's cover from your library, even for singles that have their own. Used by the widget, the screen saver and the Lock Screen.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+
+                Section {
+                    Toggle("Gold for Latin Grammy winners", isOn: $goldForFavorites)
+                        .onChange(of: goldForFavorites) { _, _ in saveGoldForFavorites() }
+                } footer: {
+                    Text("Songs by Latin Grammy–winning artists or songwriters show in gold, with a trophy on the widget: the title and edge, and the glow, bar and halo of the screen saver and the Lock Screen.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
@@ -515,6 +526,12 @@ struct SettingsView: View {
     private func saveCoverStyle() {
         SettingsView.store.set(coverStyle, forKey: MusicPoller.coverStyleKey)
         NotificationCenter.default.post(name: MusicPoller.coverStyleDidChange, object: nil)
+    }
+
+    /// Stores the gold switch and redraws everything with or without gold.
+    private func saveGoldForFavorites() {
+        SettingsView.store.set(goldForFavorites, forKey: MusicPoller.goldForFavoritesKey)
+        NotificationCenter.default.post(name: MusicPoller.goldSettingDidChange, object: nil)
     }
 
     private func saveSaverMotion() {

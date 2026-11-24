@@ -817,8 +817,8 @@ final class CoverWallView: NSView {
 }
 
 
-/// A soft gold light coming in from every edge of the screen, shown while a Latin Grammy
-/// winner's song is up. It's the glow ("shadow") of a ring just outside the screen, drawn once
+/// A soft gold light coming in from every edge of the screen, shown while a highlighted
+/// song is up. It's the glow ("shadow") of a ring just outside the screen, drawn once
 /// and rasterised, so it costs nothing while it stays on screen — no animation, for battery.
 final class GoldHaloView: NSView {
     private let ring = CAShapeLayer()

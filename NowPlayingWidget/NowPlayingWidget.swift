@@ -232,7 +232,8 @@ struct NowPlayingProvider: TimelineProvider {
             uses12Hour: d?.bool(forKey: WidgetFaceModel.uses12HourKey) ?? false,
             // Gold whenever the song is on the widget, playing or paused (the user asked for it
             // paused too).
-            isGolden: !title.isEmpty && (d?.bool(forKey: "trackGolden") ?? false))
+            isGolden: !title.isEmpty && (d?.bool(forKey: "trackGolden") ?? false),
+            showsTrophy: d?.bool(forKey: "trackTrophy") ?? false)
     }
 }
 

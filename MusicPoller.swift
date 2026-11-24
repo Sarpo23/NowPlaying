@@ -23,6 +23,9 @@ nonisolated struct TrackInfo: Sendable {
     /// Spotify hands out a remote artwork URL (Apple Music exposes raw bytes instead, so
     /// this stays nil for Music).
     let artworkURLString: String?
+    /// Starred (favourited) in Apple Music — such songs show in gold. Always false for
+    /// Spotify, whose scripting doesn't tell liked songs.
+    var isFavorite: Bool = false
     /// Who wrote it (Apple Music only; often empty for streamed songs not in the library).
     /// Used for the Latin Grammy gold: songwriters win too.
     var composer: String = ""
@@ -69,6 +72,7 @@ class MusicPoller: NSObject {
     private var pollAgain = false          // an event arrived while a poll was in flight
     private var lastTrack: TrackKey?
     private var lastIsPlaying = false
+    private var lastIsFavorite = false
     /// Play state the widget optimistically wrote to UserDefaults on a button tap; used only
     /// to skip a duplicate widget reload on resume without suppressing LockScreen/Saver updates.
     private var optimisticWidgetPlayState: Bool?
@@ -125,6 +129,23 @@ class MusicPoller: NSObject {
     nonisolated static var prefersAlbumCover: Bool { groupDefaults?.string(forKey: coverStyleKey) == "album" }
     /// Posted by Settings when the cover style changes, so the current cover is fetched again.
     static let coverStyleDidChange = Notification.Name("samuel.NowPlaying.coverStyleDidChange")
+
+    /// Settings → Widget → "Gold for starred songs" (on unless switched off).
+    nonisolated static let goldForFavoritesKey = "goldForFavorites"
+    nonisolated static var goldForFavorites: Bool {
+        groupDefaults?.object(forKey: goldForFavoritesKey) as? Bool ?? true
+    }
+    /// A starred song shows in gold — when the setting allows it. (Not used in the Latin Grammy
+    /// edition: there only winners' songs go gold, see `isGolden`.)
+    nonisolated static func showsGold(favorite: Bool) -> Bool { favorite && goldForFavorites }
+    /// Latin Grammy edition: a song goes gold (with a trophy on the widget) when an artist or a
+    /// songwriter of it is a Latin Grammy winner — not for starred songs — and the gold switch
+    /// in Settings is on.
+    nonisolated static func isGolden(_ info: TrackInfo) -> Bool {
+        goldForFavorites && LatinGrammy.isGolden(artist: info.artist, composer: info.composer)
+    }
+    /// Posted by Settings when that switch changes, so everything redraws with or without gold.
+    static let goldSettingDidChange = Notification.Name("samuel.NowPlaying.goldSettingDidChange")
     /// When playback last stopped; nil while playing.
     private(set) var pausedSince: Date?
     private var pausedTrack: TrackKey?
@@ -162,6 +183,15 @@ class MusicPoller: NSObject {
     }
 
     func start() {
+        NotificationCenter.default.addObserver(forName: Self.goldSettingDidChange, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                // Rewrite the widget's state and tell the lock screen and saver, gold or not.
+                Self.saveToGroup(self.current)
+                self.reloadWidget()
+                self.updateHandlers.forEach { $0(self.current) }
+            }
+        }
         NotificationCenter.default.addObserver(forName: Self.coverStyleDidChange, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self, let current = self.current else { return }
@@ -406,7 +436,11 @@ class MusicPoller: NSObject {
         updatePausedSince(info)
         let optimistic = optimisticWidgetPlayState
         optimisticWidgetPlayState = nil
-        if info?.key != lastTrack || isPlaying != lastIsPlaying || !didSyncOnce {
+        // Starring/unstarring the song counts as a change too (it turns the widget gold or back).
+        let isFavorite = info?.isFavorite ?? false
+        let favoriteChanged = isFavorite != lastIsFavorite
+        lastIsFavorite = isFavorite
+        if info?.key != lastTrack || isPlaying != lastIsPlaying || favoriteChanged || !didSyncOnce {
             let newTrack = info?.key != lastTrack
             if newTrack { lastTrackChange = Date() }
             didSyncOnce   = true
@@ -508,7 +542,8 @@ class MusicPoller: NSObject {
         playbackLog.notice("\(info.source.rawValue, privacy: .public) paused itself on a track change — resuming")
         executeAppleScript("tell application \"\(info.source.rawValue)\" to play")
         return TrackInfo(title: info.title, artist: info.artist, album: info.album, isPlaying: true,
-                         source: info.source, artworkURLString: info.artworkURLString, composer: info.composer)
+                         source: info.source, artworkURLString: info.artworkURLString, isFavorite: info.isFavorite,
+                         composer: info.composer)
     }
 
     private nonisolated enum ArtworkResult: Sendable {
@@ -663,6 +698,39 @@ class MusicPoller: NSObject {
 
     private nonisolated static let scriptLock = NSLock()
 
+    /// Music's AirPlay picker (other than this Mac): HomePods, Apple TVs, AirPlay speakers and
+    /// the Bluetooth headphones it can reach. Never launches Music.
+    nonisolated static func airPlayDevices() -> [(id: String, name: String, kind: String, selected: Bool)] {
+        guard isRunning(.music) else { return [] }
+        let out = runAppleScript("""
+        tell application "Music"
+            set out to ""
+            repeat with d in (every AirPlay device)
+                try
+                    if (available of d) and (kind of d as text) is not "computer" then
+                        set out to out & (persistent ID of d) & tab & (name of d) & tab & (kind of d as text) & tab & (selected of d as text) & linefeed
+                    end if
+                end try
+            end repeat
+            return out
+        end tell
+        """) ?? ""
+        return out.split(separator: "\n").compactMap { line in
+            let f = line.components(separatedBy: "\t")
+            guard f.count >= 4 else { return nil }
+            return (f[0], f[1], f[2], f[3] == "true")
+        }
+    }
+
+    /// Sends Music to the AirPlay device with this persistent ID — or, with nil, back to this Mac.
+    nonisolated static func selectAirPlayDevice(_ persistentID: String?) {
+        guard isRunning(.music) else { return }
+        // A list of one device: Music refuses a plain "every … whose" filter here.
+        let target = persistentID.map { "{first AirPlay device whose persistent ID is \"\($0)\"}" }
+            ?? "{first AirPlay device whose kind is computer}"
+        _ = runAppleScript("tell application \"Music\" to set current AirPlay devices to \(target)")
+    }
+
     /// Runs an AppleScript and returns its text result, or nil on error. NSAppleScript isn't
     /// safe to use from several threads at once, and a button tap, a change event and an
     /// artwork lookup can all fire together — so every script goes through this one at a time.
@@ -739,7 +807,15 @@ class MusicPoller: NSObject {
                 end try
         """ : ""
         let artworkSuffix = source == .spotify ? " & \"|||\" & artURL" : ""
-        // Music: the composer too (can be missing on streamed songs, hence the try).
+        // Music: whether it's starred too (gold songs).
+        let favoriteBlock = source == .music ? """
+                set favText to ""
+                try
+                    set favText to (favorited of current track as string)
+                end try
+        """ : ""
+        let favoriteSuffix = source == .music ? " & \"|||\" & favText" : ""
+        // Music: the composer too (Latin Grammy gold; can be missing on streamed songs).
         let composerBlock = source == .music ? """
                 set composerText to ""
                 try
@@ -752,8 +828,9 @@ class MusicPoller: NSObject {
         tell application "\(source.rawValue)"
             if player state is playing or player state is paused then
         \(artworkBlock)
+        \(favoriteBlock)
         \(composerBlock)
-                return (name of current track) & "|||" & (artist of current track) & "|||" & (album of current track) & "|||" & (player state as string)\(artworkSuffix)\(composerSuffix)
+                return (name of current track) & "|||" & (artist of current track) & "|||" & (album of current track) & "|||" & (player state as string)\(artworkSuffix)\(favoriteSuffix)\(composerSuffix)
             end if
         end tell
         return ""
@@ -763,10 +840,11 @@ class MusicPoller: NSObject {
         let p = out.components(separatedBy: "|||")
         guard p.count >= 4 else { return nil }
         let artURL = (source == .spotify && p.count >= 5 && !p[4].isEmpty) ? p[4] : nil
-        let composer = (source == .music && p.count >= 5) ? p[4] : ""
+        let favorite = source == .music && p.count >= 5 && p[4] == "true"
+        let composer = (source == .music && p.count >= 6) ? p[5] : ""
         return TrackInfo(title: p[0], artist: p[1], album: p[2],
                          isPlaying: p[3] == "playing", source: source, artworkURLString: artURL,
-                         composer: composer)
+                         isFavorite: favorite, composer: composer)
     }
 
     /// Playback position and track length (both in seconds) for the lock-screen progress bar,
@@ -1300,10 +1378,12 @@ class MusicPoller: NSObject {
             d?.set(info.artist,    forKey: "trackArtist")
             d?.set(info.album,     forKey: "trackAlbum")
             d?.set(info.isPlaying, forKey: "isPlaying")
-            // The widget turns gold for Latin Grammy winners; it gets the answer, not the list.
-            d?.set(LatinGrammy.isGolden(artist: info.artist, composer: info.composer), forKey: "trackGolden")
+            // Latin Grammy winners' songs show in gold on the widget, with a trophy.
+            let golden = isGolden(info)
+            d?.set(golden, forKey: "trackGolden")
+            d?.set(golden, forKey: "trackTrophy")
         } else {
-            ["trackTitle", "trackArtist", "trackAlbum", "trackGolden"].forEach { d?.removeObject(forKey: $0) }
+            ["trackTitle", "trackArtist", "trackAlbum", "trackGolden", "trackTrophy"].forEach { d?.removeObject(forKey: $0) }
             d?.set(false, forKey: "isPlaying")
         }
     }

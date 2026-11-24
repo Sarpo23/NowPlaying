@@ -34,9 +34,11 @@ struct WidgetFaceModel {
     var growsWhenIdle: Bool
     /// 12-hour time with AM/PM beside the city, instead of 24-hour.
     var uses12Hour: Bool
-    /// A Latin Grammy winner's song is playing: the title turns gold with a small trophy, and
-    /// the widget gets a fine gold edge (see `WidgetGoldEdge`).
+    /// A highlighted song is up (one you've starred in Apple Music): the title turns gold and the
+    /// widget gets a fine gold edge (see `WidgetGoldEdge`).
     var isGolden: Bool = false
+    /// Adds a small trophy before the gold title (the Latin Grammy edition only).
+    var showsTrophy: Bool = false
 
     /// The gold of the lock screen and saver (`CoverGlow.gold`), in two tones for a sheen.
     static let goldLight = Color(red: 1.0, green: 0.86, blue: 0.5)
@@ -370,8 +372,10 @@ struct WidgetSongText: View {
         let text = VStack(alignment: alignment, spacing: 2) {
             if model.isGolden {
                 HStack(spacing: 4) {
-                    Image(systemName: "trophy.fill")
-                        .font(.system(size: titleSize - 1, weight: .semibold))
+                    if model.showsTrophy {
+                        Image(systemName: "trophy.fill")
+                            .font(.system(size: titleSize - 1, weight: .semibold))
+                    }
                     Text(model.title)
                         .font(.system(size: titleSize, weight: .semibold))
                         .lineLimit(1)
@@ -471,8 +475,8 @@ struct PositionedImage: View {
 }
 
 
-/// A fine gold line along the widget's edge, with a soft glow inside it, for a Latin Grammy
-/// winner's song. Drawn over the backdrop, so it follows the widget's own rounded shape.
+/// A fine gold line along the widget's edge, with a soft glow inside it, for a highlighted
+/// song. Drawn over the backdrop, so it follows the widget's own rounded shape.
 struct WidgetGoldEdge: View {
     var body: some View {
         ZStack {

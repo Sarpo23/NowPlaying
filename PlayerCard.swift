@@ -17,7 +17,7 @@ nonisolated struct CoverAssets: @unchecked Sendable {
     let artwork: NSImage
     let sharpCG: CGImage
     let glow: NSImage?
-    /// The same glow in gold, for songs by Latin Grammy winners (see `LatinGrammy`).
+    /// The same glow in gold, for highlighted songs (`LockScreenModel.isGolden`).
     let goldGlow: NSImage?
     let blurredSoft: CGImage?
     let blurredDeep: CGImage?
@@ -65,10 +65,15 @@ final class LockScreenModel {
     var glow: NSImage? { coverAssets?.glow }
     /// nil until known, and for Spotify, which doesn't expose favourites.
     var isFavorite: Bool?
-    /// The song is by a Latin Grammy winner: the glow and progress bar turn gold.
+    /// A highlighted song — one you've starred in Apple Music (in the Latin Grammy edition, also
+    /// a winner's song): the glow and progress bar turn gold.
     var isGolden = false
     /// SF Symbol for where the sound is going (AirPods, the Mac's speakers, AirPlay…).
     var outputSymbol = "laptopcomputer"
+    /// The output list over the cover: open or not, and what's in it (filled by the app when
+    /// it opens — the saver never shows it).
+    var showsOutputs = false
+    var outputs: [AudioOutputChoice] = []
 
     /// Playback position as of `positionDate`; the view extrapolates from there while playing,
     /// so the progress bar moves without asking the player every second.
@@ -250,7 +255,7 @@ enum CoverGlow {
         return NSImage(cgImage: out, size: NSSize(width: side + reach * 2, height: side + reach * 2))
     }
 
-    /// Warm gold used for Latin Grammy winners' songs (glow and progress bar).
+    /// Warm gold used for highlighted songs (glow and progress bar).
     nonisolated static let gold = (red: 0.96, green: 0.76, blue: 0.33)
 
     /// `glow` recoloured to gold: its light and shape kept (so it still follows the cover), its
@@ -270,7 +275,25 @@ enum CoverGlow {
 
 // MARK: - View
 
-enum LockScreenCommand { case playPause, next, previous, favorite }
+enum LockScreenCommand: Equatable {
+    case playPause, next, previous, favorite
+    /// Opens or closes the list of sound outputs (the icon at the end of the controls).
+    case toggleOutputs
+    /// Sends the sound to this output (an `AudioOutputChoice.id`).
+    case selectOutput(String)
+}
+
+/// A place the sound can go, for the card's output list: one of the Mac's audio devices
+/// (id "ca:<CoreAudio ID>") or an AirPlay/Bluetooth device from Music's own picker
+/// (id "ap:<persistent ID>").
+struct AudioOutputChoice: Identifiable, Equatable, Sendable {
+    let id: String
+    let name: String
+    /// A second line when names repeat ("Apple TV", "HomePod"), or nil.
+    var detail: String? = nil
+    let symbol: String
+    let isCurrent: Bool
+}
 
 /// The cover on its own, large, with a compact glass control bar underneath — the layout of
 /// iOS's lock-screen player, sized for a Mac display.
@@ -317,6 +340,20 @@ struct LockScreenPlayerView: View {
         VStack(spacing: Self.spacing) {
             artwork
             controlBar
+                // With the output list open, a click on the bar (or anywhere else in the card
+                // but the list) just closes it: it falls through to the catcher below.
+                .allowsHitTesting(!model.showsOutputs)
+        }
+        .background {
+            if model.showsOutputs {
+                // Not fully clear: macOS lets clicks through pixels it considers transparent,
+                // and at 0.1 % some clicks went to the lock screen instead. ~1 % still reads as
+                // nothing to the eye.
+                Color.black.opacity(0.012)
+                    .frame(width: Self.windowSize.width, height: Self.windowSize.height)
+                    .contentShape(Rectangle())
+                    .onTapGesture { send(.toggleOutputs) }
+            }
         }
         // Keeps the cover at exactly the lock screen's spot when the bar is shorter.
         .padding(.bottom, controlsVisible ? 0 : Self.barHeight - Self.compactBarHeight)
@@ -344,6 +381,16 @@ struct LockScreenPlayerView: View {
         .overlay {
             shape.strokeBorder(.white.opacity(0.14), lineWidth: 0.5)
         }
+        // The output list sits on the cover: a real menu would open on a window level that
+        // the lock screen covers, so it's drawn inside the card instead.
+        .overlay {
+            if model.showsOutputs {
+                OutputList(outputs: model.outputs, backdrop: model.coverAssets?.blurredDeep) { send(.selectOutput($0)) }
+                    .clipShape(shape)
+                    .transition(.opacity)
+            }
+        }
+        .animation(.easeOut(duration: 0.2), value: model.showsOutputs)
         // Shadows sit on a static opaque shape behind the cover so Core Animation never
         // re-rasterises the shadow alpha mask during cover transitions.
         .background {
@@ -375,7 +422,12 @@ struct LockScreenPlayerView: View {
             VStack(spacing: 2) {
                 Text(model.title)
                     .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(.white)
+                    // Gold for highlighted songs, in the same two tones as the widget's title.
+                    .foregroundStyle(model.isGolden
+                        ? AnyShapeStyle(LinearGradient(colors: [Color(red: 1.0, green: 0.86, blue: 0.5),
+                                                                Color(red: 0.86, green: 0.62, blue: 0.22)],
+                                                       startPoint: .top, endPoint: .bottom))
+                        : AnyShapeStyle(.white))
                 Text(model.artist)
                     .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(.white.opacity(0.62))
@@ -409,11 +461,9 @@ struct LockScreenPlayerView: View {
                     Spacer()
                     ControlButton(symbol: "forward.fill", size: 15) { send(.next) }
                     Spacer()
-                    Image(systemName: model.outputSymbol)
-                        .font(.system(size: 13, weight: .regular))
-                        .foregroundStyle(.white.opacity(0.75))
-                        .frame(width: 28, height: 28)
-                        .contentTransition(.symbolEffect(.replace))
+                    // Where the sound goes; a click lists the other outputs over the cover.
+                    ControlButton(symbol: model.outputSymbol, size: 13) { send(.toggleOutputs) }
+                        .opacity(model.showsOutputs ? 1 : 0.75)
                 }
             }
         }
@@ -729,7 +779,7 @@ final class SmoothProgressBarView: NSView {
 
     private var isGolden = false
 
-    /// Gold fill for Latin Grammy winners' songs, white otherwise.
+    /// Gold fill for highlighted songs, white otherwise.
     func setGolden(_ golden: Bool) {
         guard golden != isGolden else { return }
         isGolden = golden
@@ -823,5 +873,91 @@ private struct PressScaleStyle: ButtonStyle {
             .scaleEffect(configuration.isPressed ? 0.82 : 1)
             .opacity(configuration.isPressed ? 0.7 : 1)
             .animation(.spring(response: 0.25, dampingFraction: 0.6), value: configuration.isPressed)
+    }
+}
+
+
+/// The list of sound outputs shown over the cover when the output icon is clicked: the cover
+/// melts into its own deep blur (the same picture the cover change uses) and the outputs sit on
+/// its colours, in the manner of the iPhone's audio picker.
+private struct OutputList: View {
+    let outputs: [AudioOutputChoice]
+    /// The cover's deep blur, or nil (then a plain dark field).
+    let backdrop: CGImage?
+    let select: (String) -> Void
+
+    var body: some View {
+        ZStack {
+            if let backdrop {
+                Image(decorative: backdrop, scale: 1)
+                    .resizable()
+                    .scaledToFill()
+                    .saturation(1.15)
+            } else {
+                Color(white: 0.14)
+            }
+            Color.black.opacity(0.32)
+            VStack(alignment: .leading, spacing: 12) {
+                Text("AUDIO")
+                    .font(.system(size: 11, weight: .semibold))
+                    .tracking(1.4)
+                    .foregroundStyle(.white.opacity(0.6))
+                    .padding(.leading, 10)
+                // Rarely more than a handful; the first seven fit the cover.
+                VStack(spacing: 4) {
+                    ForEach(outputs.prefix(7)) { output in
+                        OutputRow(output: output) { select(output.id) }
+                    }
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.top, 28)
+            .padding(.horizontal, 18)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        }
+        .environment(\.colorScheme, .dark)
+    }
+}
+
+private struct OutputRow: View {
+    let output: AudioOutputChoice
+    let action: () -> Void
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 14) {
+                ZStack {
+                    Circle()
+                        .fill(output.isCurrent ? AnyShapeStyle(.white) : AnyShapeStyle(.white.opacity(0.16)))
+                    Image(systemName: output.symbol)
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(output.isCurrent ? .black : .white)
+                }
+                .frame(width: 36, height: 36)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(output.name)
+                        .font(.system(size: 15, weight: output.isCurrent ? .semibold : .medium))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                    if let detail = output.detail {
+                        Text(detail)
+                            .font(.system(size: 12))
+                            .foregroundStyle(.white.opacity(0.6))
+                            .lineLimit(1)
+                    }
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 50)
+            .background(RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(.white.opacity(isHovered ? 0.1 : 0)))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering in
+            withAnimation(.easeOut(duration: 0.12)) { isHovered = hovering }
+        }
     }
 }
