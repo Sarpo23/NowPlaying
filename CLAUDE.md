@@ -68,6 +68,10 @@ swapped for the blurred cover and restored at unlock. Pitfalls already fixed: pe
 (restore only reaches the visible Space → `repairStuckCovers()` on Space change), originals saved
 per display **UUID**, and moved picture files (`resolve()` finds them by name under ~/Pictures).
 On 19 Nov a stuck ASUS cover upset the user — be careful here.
+**System cache**: macOS caches every desktop picture as full-size BMPs in
+`~/Library/Containers/com.apple.wallpaper.agent/.../extension-com.apple.wallpaper.extension.image`,
+named `<sha256(path)>-W-H-…`, and never cleans it — one cover per song made it 30 GB (27 Nov).
+`purgeSystemCache(for:)` deletes the entries of covers we remove. Keep it if the swap changes.
 
 ## Screen saver
 
@@ -97,6 +101,7 @@ Grammy winners (`LatinGrammy.swift`) and a trophy (`showsTrophy`, key `trackTrop
 
 ## Things the user explicitly does NOT want
 
+- **The cover as desktop/lock-screen wallpaper** (`lockScreenWallpaperEnabled`): the user hates it and keeps it OFF — they want their own wallpaper; the blurred cover belongs only in the screen saver. Never turn it back on.
 - Keeping the display awake on the lock screen. A neutral placeholder cover (wants the real one).
 - Catalog / "other albums" covers in the wall. A restyle of the widget (likes its minimal look).
 - Full-screen test windows (one trapped them) — use off-screen rendering or ask first.

@@ -481,12 +481,12 @@ struct WidgetGoldEdge: View {
     var body: some View {
         ZStack {
             ContainerRelativeShape()
-                .strokeBorder(WidgetFaceModel.goldDeep.opacity(0.55), lineWidth: 6)
-                .blur(radius: 6)
+                .strokeBorder(WidgetFaceModel.goldDeep.opacity(0.62), lineWidth: 9)
+                .blur(radius: 8)
             ContainerRelativeShape()
                 .strokeBorder(LinearGradient(colors: [WidgetFaceModel.goldLight, WidgetFaceModel.goldDeep],
                                              startPoint: .topLeading, endPoint: .bottomTrailing),
-                              lineWidth: 1.2)
+                              lineWidth: 2)
         }
         .allowsHitTesting(false)
     }
