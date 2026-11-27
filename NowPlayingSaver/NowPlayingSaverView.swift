@@ -822,20 +822,31 @@ final class CoverWallView: NSView {
 /// and rasterised, so it costs nothing while it stays on screen — no animation, for battery.
 final class GoldHaloView: NSView {
     private let ring = CAShapeLayer()
+    private let rim = CAShapeLayer()
     private var isOn = false
 
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
         layer?.masksToBounds = true
-        let gold = CoverGlow.gold
+        // The wide glow in a deeper amber than `CoverGlow.gold` (that one alone read a bit
+        // khaki over dark covers), with the pale rim below for the shine.
         ring.fillColor = NSColor.black.cgColor
-        ring.shadowColor = NSColor(srgbRed: gold.red, green: gold.green, blue: gold.blue, alpha: 1).cgColor
+        ring.shadowColor = NSColor(srgbRed: 0.95, green: 0.65, blue: 0.22, alpha: 1).cgColor
         ring.shadowOpacity = 0.85
         ring.shadowOffset = .zero
         ring.fillRule = .evenOdd
         ring.shouldRasterize = true
         layer?.addSublayer(ring)
+        // A second, tighter and paler glow right at the edge: the light reads as polished
+        // metal catching it instead of a flat haze. Also static and rasterised.
+        rim.fillColor = NSColor.black.cgColor
+        rim.shadowColor = NSColor(srgbRed: 1.0, green: 0.88, blue: 0.6, alpha: 1).cgColor
+        rim.shadowOpacity = 0.55
+        rim.shadowOffset = .zero
+        rim.fillRule = .evenOdd
+        rim.shouldRasterize = true
+        layer?.addSublayer(rim)
         alphaValue = 0
     }
 
@@ -865,6 +876,10 @@ final class GoldHaloView: NSView {
         ring.path = path
         ring.shadowRadius = reach
         ring.rasterizationScale = window?.backingScaleFactor ?? 2
+        rim.frame = bounds
+        rim.path = path
+        rim.shadowRadius = reach * 0.18
+        rim.rasterizationScale = ring.rasterizationScale
         CATransaction.commit()
     }
 

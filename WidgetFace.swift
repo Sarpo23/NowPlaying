@@ -278,7 +278,7 @@ struct WidgetClocksRow: View {
             // (ProgressView(timerInterval:)), but that made NotificationCenter and WindowServer
             // redraw the widget continuously and drained the battery.
             Capsule()
-                .fill(Color.white.opacity(0.25))
+                .fill(model.isGolden ? WidgetFaceModel.goldDeep.opacity(0.6) : Color.white.opacity(0.25))
                 .frame(width: 1.5, height: clockSize * 1.15)
             Spacer()
             WidgetClock(model: model, zone: model.city2Zone, city: model.city2Label,
@@ -475,19 +475,41 @@ struct PositionedImage: View {
 }
 
 
-/// A fine gold line along the widget's edge, with a soft glow inside it, for a highlighted
-/// song. Drawn over the backdrop, so it follows the widget's own rounded shape.
-struct WidgetGoldEdge: View {
+/// A fine gold edge for a highlighted song, like polished metal: a hairline whose light
+/// travels round the corners (bright where it "catches the light" top-left and bottom-right,
+/// deeper in between), over a soft warm glow just inside it. Drawn over the backdrop, so it
+/// follows the widget's own rounded shape. (The shape is a parameter only so previews outside
+/// a widget, where `ContainerRelativeShape` is a plain rectangle, can pass the real corners.)
+struct WidgetGoldEdge<S: InsettableShape>: View {
+    var shape: S
+
+    private static var sheen: AngularGradient {
+        let light = WidgetFaceModel.goldLight, deep = WidgetFaceModel.goldDeep
+        let shade = Color(red: 0.55, green: 0.38, blue: 0.12)
+        return AngularGradient(stops: [
+            .init(color: deep, location: 0.0),
+            .init(color: shade, location: 0.12),
+            .init(color: deep, location: 0.25),
+            .init(color: light, location: 0.375),   // bottom-right catches the light
+            .init(color: deep, location: 0.5),
+            .init(color: shade, location: 0.62),
+            .init(color: deep, location: 0.75),
+            .init(color: light, location: 0.875),   // top-left, the brightest
+            .init(color: deep, location: 1.0),
+        ], center: .center)
+    }
+
     var body: some View {
         ZStack {
-            ContainerRelativeShape()
-                .strokeBorder(WidgetFaceModel.goldDeep.opacity(0.62), lineWidth: 9)
-                .blur(radius: 8)
-            ContainerRelativeShape()
-                .strokeBorder(LinearGradient(colors: [WidgetFaceModel.goldLight, WidgetFaceModel.goldDeep],
-                                             startPoint: .topLeading, endPoint: .bottomTrailing),
-                              lineWidth: 2)
+            shape.strokeBorder(Self.sheen, lineWidth: 10)
+                .opacity(0.55)
+                .blur(radius: 9)
+            shape.strokeBorder(Self.sheen, lineWidth: 1.6)
         }
         .allowsHitTesting(false)
     }
+}
+
+extension WidgetGoldEdge where S == ContainerRelativeShape {
+    init() { self.init(shape: ContainerRelativeShape()) }
 }
