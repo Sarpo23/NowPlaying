@@ -244,6 +244,7 @@ struct NowPlayingProvider: TimelineProvider {
 /// playing in. (The small size takes one destination for the whole widget: Settings.)
 struct NowPlayingWidgetView: View {
     @Environment(\.widgetFamily) private var family
+    @Environment(\.widgetContentMargins) private var margins
     let entry: NowPlayingEntry
 
     private static let settings = URL(string: "nowplaying://settings")
@@ -251,11 +252,17 @@ struct NowPlayingWidgetView: View {
 
     var body: some View {
         face
+            .padding(margins)
+            // The gold glow is drawn with the content, over the whole widget (margins are
+            // disabled for this), and not in the container background: macOS fades a desktop
+            // widget's background while an app is in front, and the gold faded with it. (Drawn
+            // with negative padding over the margins instead, it came out uneven: wider on the
+            // sides than at the top and bottom.)
+            .overlay {
+                if entry.face.isGolden { WidgetGoldEdge() }
+            }
             .containerBackground(for: .widget) {
-                ZStack {
-                    WidgetFaceBackdrop(model: entry.face)
-                    if entry.face.isGolden { WidgetGoldEdge() }
-                }
+                WidgetFaceBackdrop(model: entry.face)
             }
     }
 
@@ -294,5 +301,8 @@ struct NowPlayingWidget: Widget {
         .configurationDisplayName("Now Playing")
         .description("What's playing in Apple Music or Spotify, with two world clocks")
         .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
+        // The view puts the usual margins back itself (`NowPlayingWidgetView`), so the gold
+        // glow can span the whole widget.
+        .contentMarginsDisabled()
     }
 }

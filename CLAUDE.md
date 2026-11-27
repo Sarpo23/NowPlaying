@@ -95,7 +95,10 @@ named `<sha256(path)>-W-H-…`, and never cleans it — one cover per song made 
 Songs starred in Apple Music (`TrackInfo.isFavorite`, read with the track) get the gold look:
 gold glow/bar/title on the card (`LockScreenModel.isGolden`, `CoverAssets.goldGlow`), the saver's
 `GoldHaloView` (static, rasterised — only costs while shown), and the widget's gold title +
-`WidgetGoldEdge` (group key `trackGolden`). Spotify can't tell liked songs. The branch
+`WidgetGoldEdge` (group key `trackGolden`) — a soft amber glow from the edges, no hard line (the user
+chose it 28 Nov to match the saver halo), plus a gold divider between the clocks. It's drawn in the
+widget's *content*, not its container background (macOS fades that while an app is in front), over
+the full widget via `.contentMarginsDisabled()` + `.padding(margins)` (negative padding made it uneven). Spotify can't tell liked songs. The branch
 `latin-grammy-gold` (a gift version for the user's cousin; never merge it into main) adds Latin
 Grammy winners (`LatinGrammy.swift`) and a trophy (`showsTrophy`, key `trackTrophy`).
 

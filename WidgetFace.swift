@@ -475,37 +475,26 @@ struct PositionedImage: View {
 }
 
 
-/// A fine gold edge for a highlighted song, like polished metal: a hairline whose light
-/// travels round the corners (bright where it "catches the light" top-left and bottom-right,
-/// deeper in between), over a soft warm glow just inside it. Drawn over the backdrop, so it
-/// follows the widget's own rounded shape. (The shape is a parameter only so previews outside
-/// a widget, where `ContainerRelativeShape` is a plain rectangle, can pass the real corners.)
+/// A soft gold light coming in from the widget's edges for a highlighted song — no hard line,
+/// the same idea as the screen saver's `GoldHaloView`: a wide amber glow with a paler, tighter
+/// glow right at the edge for the shine. (The shape is a parameter only so previews outside a
+/// widget, where `ContainerRelativeShape` is a plain rectangle, can pass the real corners.)
 struct WidgetGoldEdge<S: InsettableShape>: View {
     var shape: S
 
-    private static var sheen: AngularGradient {
-        let light = WidgetFaceModel.goldLight, deep = WidgetFaceModel.goldDeep
-        let shade = Color(red: 0.55, green: 0.38, blue: 0.12)
-        return AngularGradient(stops: [
-            .init(color: deep, location: 0.0),
-            .init(color: shade, location: 0.12),
-            .init(color: deep, location: 0.25),
-            .init(color: light, location: 0.375),   // bottom-right catches the light
-            .init(color: deep, location: 0.5),
-            .init(color: shade, location: 0.62),
-            .init(color: deep, location: 0.75),
-            .init(color: light, location: 0.875),   // top-left, the brightest
-            .init(color: deep, location: 1.0),
-        ], center: .center)
-    }
+    private static var amber: Color { Color(red: 0.95, green: 0.65, blue: 0.22) }
+    private static var pale: Color { Color(red: 1.0, green: 0.88, blue: 0.6) }
 
     var body: some View {
         ZStack {
-            shape.strokeBorder(Self.sheen, lineWidth: 10)
-                .opacity(0.55)
+            shape.strokeBorder(Self.amber, lineWidth: 9)
                 .blur(radius: 9)
-            shape.strokeBorder(Self.sheen, lineWidth: 1.6)
+                .opacity(0.6)
+            shape.strokeBorder(Self.pale, lineWidth: 2.5)
+                .blur(radius: 3)
+                .opacity(0.45)
         }
+        .clipShape(shape)
         .allowsHitTesting(false)
     }
 }
