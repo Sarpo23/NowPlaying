@@ -63,8 +63,10 @@ wake, because **macOS only posts `screensaver.didstop` at unlock** while locked.
 The card is centred in the band between the system clock and the user picture
 (`LockScreenPlayerView.bandTop/bandBottom`, `fitScale`) — at 0.42 it covered the user picture.
 
-**Cover wallpaper swap** (`LockScreenWallpaper`): while the card shows, the desktop picture is
-swapped for the blurred cover and restored at unlock. Pitfalls already fixed: per-Space wallpapers
+**Cover wallpaper swap — REMOVED 28 Nov** (the user hates it; don't bring it back): the Settings
+switch is gone and the desktop picture is never swapped; `LockScreenWallpaper.restore()` /
+`repairStuckCovers()` remain only to undo a swap left by an older version. History: while the
+card showed, the desktop picture was swapped for the blurred cover and restored at unlock. Pitfalls already fixed: per-Space wallpapers
 (restore only reaches the visible Space → `repairStuckCovers()` on Space change), originals saved
 per display **UUID**, and moved picture files (`resolve()` finds them by name under ~/Pictures).
 On 19 Nov a stuck ASUS cover upset the user — be careful here.
