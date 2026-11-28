@@ -253,16 +253,18 @@ struct NowPlayingWidgetView: View {
     var body: some View {
         face
             .padding(margins)
-            // The gold glow is drawn with the content, over the whole widget (margins are
-            // disabled for this), and not in the container background: macOS fades a desktop
-            // widget's background while an app is in front, and the gold faded with it. (Drawn
-            // with negative padding over the margins instead, it came out uneven: wider on the
-            // sides than at the top and bottom.)
-            .overlay {
-                if entry.face.isGolden { WidgetGoldEdge() }
-            }
+            // The gold glow lives in the container background, so it fades out with it when
+            // macOS makes desktop widgets see-through (an app in front) — the user doesn't want
+            // it then — and shows while the desktop is in front. The backdrop is laid over a
+            // widget-sized `Color.clear`, so a cover filling past the edges can't make the
+            // glow's frame bigger than the widget (that left it thinner at the top and bottom).
             .containerBackground(for: .widget) {
-                WidgetFaceBackdrop(model: entry.face)
+                Color.clear
+                    .overlay { WidgetFaceBackdrop(model: entry.face) }
+                    .clipped()
+                    .overlay {
+                        if entry.face.isGolden { WidgetGoldEdge() }
+                    }
             }
     }
 

@@ -96,9 +96,10 @@ Songs starred in Apple Music (`TrackInfo.isFavorite`, read with the track) get t
 gold glow/bar/title on the card (`LockScreenModel.isGolden`, `CoverAssets.goldGlow`), the saver's
 `GoldHaloView` (static, rasterised — only costs while shown), and the widget's gold title +
 `WidgetGoldEdge` (group key `trackGolden`) — a soft amber glow from the edges, no hard line (the user
-chose it 28 Nov to match the saver halo), plus a gold divider between the clocks. It's drawn in the
-widget's *content*, not its container background (macOS fades that while an app is in front), over
-the full widget via `.contentMarginsDisabled()` + `.padding(margins)` (negative padding made it uneven). Spotify can't tell liked songs. The branch
+chose it 28 Nov to match the saver halo), plus a gold divider between the clocks. It lives in the
+widget's container background on purpose: macOS fades that while an app is in front, and the user
+wants the glow gone then. The backdrop sits on a widget-sized `Color.clear` so the glow's frame
+matches the widget (otherwise it came out thinner at the top and bottom). Spotify can't tell liked songs. The branch
 `latin-grammy-gold` (a gift version for the user's cousin; never merge it into main) adds Latin
 Grammy winners (`LatinGrammy.swift`) and a trophy (`showsTrophy`, key `trackTrophy`).
 
