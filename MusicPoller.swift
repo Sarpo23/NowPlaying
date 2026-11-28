@@ -1358,8 +1358,11 @@ class MusicPoller: NSObject {
             d?.set(info.isPlaying, forKey: "isPlaying")
             // Starred songs show in gold on the widget (no trophy: that's the Latin Grammy edition).
             d?.set(showsGold(favorite: info.isFavorite), forKey: "trackGolden")
+            // Never a trophy in this edition. Written every time, because the gift edition
+            // (branch latin-grammy-gold) sets it and a switch back to this one left it on.
+            d?.set(false, forKey: "trackTrophy")
         } else {
-            ["trackTitle", "trackArtist", "trackAlbum", "trackGolden"].forEach { d?.removeObject(forKey: $0) }
+            ["trackTitle", "trackArtist", "trackAlbum", "trackGolden", "trackTrophy"].forEach { d?.removeObject(forKey: $0) }
             d?.set(false, forKey: "isPlaying")
         }
     }
