@@ -298,10 +298,10 @@ struct SettingsView: View {
                 }
 
                 Section {
-                    Toggle("Gold for Latin Grammy winners", isOn: $goldForFavorites)
+                    Toggle("Gold for Grammy & Latin Grammy winners", isOn: $goldForFavorites)
                         .onChange(of: goldForFavorites) { _, _ in saveGoldForFavorites() }
                 } footer: {
-                    Text("Songs by Latin Grammy–winning artists or songwriters show in gold, with a trophy on the widget: the title and edge, and the glow, bar and halo of the screen saver and the Lock Screen.")
+                    Text("Songs by Vibarco, or whose main artist has won a Grammy or a Latin Grammy, show in gold, with a trophy on the widget: the title and edge, and the glow, bar and halo of the screen saver and the Lock Screen.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
