@@ -12,7 +12,7 @@ import Foundation
 enum LatinGrammy {
     /// Winners Wikidata lacks (normalised). Vibarco: Latin Grammy as songwriter for
     /// CA7RIEL & Paco Amoroso (added at the user's request).
-    static let extra: Set<String> = ["maluma", "vibarco", "vicente jimenez"]
+    static let extra: Set<String> = ["maluma", "vibarco", "vicente jimenez", "vicente jimenez gomez"]
 
     /// Lowercase ASCII words separated by single spaces: "Rosalía" → "rosalia", "J. Balvin" → "j balvin".
     static func normalize(_ text: String) -> String {
@@ -55,7 +55,8 @@ enum LatinGrammy {
     }
 
     /// The names Vibarco is credited under — this edition is a gift for him.
-    private static let vibarco: Set<String> = ["vibarco", "vicente jimenez"]
+    /// Credits vary: "vibarco", "Vicente Jiménez", "Vicente Jimenez Gomez" (Sexy Magic).
+    private static let vibarco: Set<String> = ["vibarco", "vicente jimenez", "vicente jimenez gomez"]
 
     /// "Escrita por Vibarco" when he wrote the song (or sings it), for the card; nil otherwise.
     static func vibarcoCredit(artist: String, composer: String) -> String? {
