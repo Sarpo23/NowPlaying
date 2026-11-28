@@ -5217,6 +5217,18 @@ extension LatinGrammy {
     /// Spotify never tells the app who wrote a song, and streamed Apple Music songs often lack
     /// the composer, so these are recognised by title and artist instead.
     static let vibarcoSongs: [[String]] = [
+        // Songs he sings on, from his Spotify artist page's top tracks (28 Nov 2026): Spotify only
+        // reports the first artist, so a feature like "Jarav" + Vibarco needs the song listed here.
+        ["Amor Esquizofrénico", "Jarav", "Vibarco", "Medebeat"],
+        ["HOODIE", "Vibarco"],
+        ["El Fuerte (Victoria)", "Vibarco", "st. Pedro"],
+        ["Matador", "Wakyin", "Vibarco"],
+        ["TANTO", "West Blanco", "Vibarco"],
+        ["BORRACHO", "Vibarco", "Fuego"],
+        ["Pandora", "Vibarco", "Jaycob Duque"],
+        ["Puede Ser", "Vibarco"],
+        ["NENA VUDÚ", "NAIZA", "Lorduy", "Vibarco"],
+        ["Que Ironia", "Cheo Gallego", "Vibarco"],
         ["#TETAS", "CA7RIEL", "Paco Amoroso"],
         ["0%", "SANTOS BRAVOS"],
         ["0% - Portuguese Version", "SANTOS BRAVOS"],
