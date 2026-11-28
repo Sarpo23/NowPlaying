@@ -323,6 +323,16 @@ final class LockScreenPlayer {
         return true
     }
 
+    /// Asks for the position again shortly after a skip, once the player has acted on it.
+    private func refreshProgressSoon() {
+        for delay in [0.35, 1.2] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                guard let self, self.isLocked else { return }
+                self.refreshProgress()
+            }
+        }
+    }
+
     private func refreshProgress() {
         let source = model.source
         let symbol = Self.outputDeviceSymbol()
@@ -354,8 +364,14 @@ final class LockScreenPlayer {
             poller.perform("playpause")
         case .next:
             poller.perform("next track")
+            refreshProgressSoon()
         case .previous:
+            // Past the first seconds, "previous" restarts the same song: nothing about the track
+            // changes, so without asking again the bar kept going from where it was.
+            model.position     = 0
+            model.positionDate = Date()
             poller.perform("previous track")
+            refreshProgressSoon()
         case .favorite:
             progressGeneration += 1
             let favorite = !(model.isFavorite ?? false)
