@@ -103,7 +103,6 @@ struct SettingsView: View {
     @State private var coverStyle: String
     @State private var goldForFavorites: Bool
     @State private var lockScreenPlayer: Bool
-    @State private var lockScreenWallpaper: Bool
     @State private var saverMotion: Bool
     @State private var wallPlaylist: String
     @State private var wallSource: String
@@ -165,7 +164,6 @@ struct SettingsView: View {
         _coverStyle = State(wrappedValue: d.string(forKey: MusicPoller.coverStyleKey) ?? "song")
         _goldForFavorites = State(wrappedValue: MusicPoller.goldForFavorites)
         _lockScreenPlayer = State(wrappedValue: (d.object(forKey: LockScreenPlayer.enabledKey) as? Bool) ?? true)
-        _lockScreenWallpaper = State(wrappedValue: (d.object(forKey: LockScreenPlayer.wallpaperEnabledKey) as? Bool) ?? true)
         _saverMotion = State(wrappedValue: ScreenSaverBridge.motionEnabled)
         _wallPlaylist = State(wrappedValue: ScreenSaverBridge.wallPlaylist)
         _wallSource = State(wrappedValue: ScreenSaverBridge.wallSource.rawValue)
@@ -362,11 +360,8 @@ struct SettingsView: View {
             Section {
                 Toggle("Show player on the Lock Screen", isOn: $lockScreenPlayer)
                     .onChange(of: lockScreenPlayer) { _, _ in saveLockScreenSettings() }
-                Toggle("Album cover as Lock Screen background", isOn: $lockScreenWallpaper)
-                    .onChange(of: lockScreenWallpaper) { _, _ in saveLockScreenSettings() }
-                    .disabled(!lockScreenPlayer)
             } footer: {
-                Text("While a song is up, the Lock Screen shows its cover, its progress and the playback buttons. Your own desktop picture comes back when you unlock.")
+                Text("While a song is up, the Lock Screen shows its cover, its progress and the playback buttons, over your own desktop picture.")
             }
         }
     }
@@ -596,7 +591,6 @@ struct SettingsView: View {
     private func saveLockScreenSettings() {
         let d = SettingsView.store
         d.set(lockScreenPlayer, forKey: LockScreenPlayer.enabledKey)
-        d.set(lockScreenWallpaper, forKey: LockScreenPlayer.wallpaperEnabledKey)
         NotificationCenter.default.post(name: ScreenSaverBridge.saverSettingsDidChange, object: nil)
     }
 

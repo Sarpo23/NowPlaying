@@ -115,9 +115,6 @@ final class LockScreenPlayer {
         UserDefaults(suiteName: MusicPoller.groupID)?.object(forKey: Self.enabledKey) as? Bool ?? true
     }
 
-    private var isWallpaperEnabled: Bool {
-        UserDefaults(suiteName: MusicPoller.groupID)?.object(forKey: Self.wallpaperEnabledKey) as? Bool ?? true
-    }
 
     func start() {
         poller.onUpdate { [weak self] info in self?.trackDidChange(info) }
@@ -454,20 +451,10 @@ final class LockScreenPlayer {
         lockLog.notice("visibility: locked \(self.isLocked, privacy: .public) asleep \(self.screensAsleep, privacy: .public) enabled \(self.isEnabled, privacy: .public) track \(self.poller.activeTrack != nil, privacy: .public) skylight \(self.skyLight != nil, privacy: .public) -> show \(shouldShow, privacy: .public)")
         shouldShow ? show() : hide()
 
-        // Never while previewing: that would swap the desktop picture of an unlocked Mac.
-        // While displays are asleep, skip rendering new wallpapers without restoring yet.
-        if !active || isPreview || !isWallpaperEnabled {
-            wallpaper.restore()
-        } else if shouldShow, let art = largestArtwork() {
-            wallpaper.show(artwork: art)
-        }
-    }
-
-    /// The large cover when there is one; covers saved before it existed only have the
-    /// widget-sized copy.
-    private func largestArtwork() -> URL? {
-        if let large = poller.largeArtworkURL, FileManager.default.fileExists(atPath: large.path) { return large }
-        return poller.artworkURL
+        // The cover-as-wallpaper option is gone (the user hated it, 28 Nov): the desktop picture
+        // is never swapped any more. `restore()` stays so a picture left from an older version
+        // (or a crash while it was swapped) still comes back.
+        wallpaper.restore()
     }
 
     private func show() {
