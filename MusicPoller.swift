@@ -270,6 +270,17 @@ class MusicPoller: NSObject {
 
     @objc private func playerDidChange(_ note: Notification) {
         poll()
+        // The player also posts this when the song merely jumps (restarted with the keyboard's
+        // previous key, AirPods, the Music app…): nothing about the track changes then, so the
+        // update handlers stay quiet, but the progress shown on the lock screen and saver must
+        // be read again.
+        playerEventHandlers.forEach { $0() }
+    }
+
+    private var playerEventHandlers: [() -> Void] = []
+    /// Called on every player notification, even when the track and play state are unchanged.
+    func onPlayerEvent(_ handler: @escaping () -> Void) {
+        playerEventHandlers.append(handler)
     }
 
     @objc private func appsDidChange(_ note: Notification) {

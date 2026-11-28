@@ -71,8 +71,10 @@ final class LockScreenPlayer {
     nonisolated static let wallpaperEnabledKey = "lockScreenWallpaperEnabled"
 
     /// While locked, how often the progress bar re-syncs with the player (seeks don't post
-    /// change events). Nothing is read while unlocked.
-    private static let resyncInterval: TimeInterval = 10
+    /// change events — not even a restart with the keyboard's previous key, 28 Nov test).
+    /// Was 10 s, which left the bar wrong that long; 3 s costs one tiny AppleScript read.
+    /// Nothing is read while unlocked or paused.
+    private static let resyncInterval: TimeInterval = 3
 
     private let poller: MusicPoller
     private let model = LockScreenModel()
@@ -118,6 +120,11 @@ final class LockScreenPlayer {
 
     func start() {
         poller.onUpdate { [weak self] info in self?.trackDidChange(info) }
+        // A restart from elsewhere (keyboard, AirPods, Music) changes only the position.
+        poller.onPlayerEvent { [weak self] in
+            guard let self, self.isLocked, !self.screensAsleep else { return }
+            self.refreshProgressSoon()
+        }
 
         let dnc = DistributedNotificationCenter.default()
         dnc.addObserver(forName: Notification.Name("com.apple.screenIsLocked"), object: nil, queue: .main) { [weak self] _ in
