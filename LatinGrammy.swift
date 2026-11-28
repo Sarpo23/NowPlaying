@@ -65,10 +65,26 @@ enum LatinGrammy {
         return wrote || sings ? "Escrita por Vibarco" : nil
     }
 
-    /// A song goes gold when one of its artists — or, for Apple Music, one of its songwriters
-    /// (the "Composer" field) — is a Latin Grammy winner.
+    /// Whether a song goes gold: Vibarco wrote or sings it, or its main artist won a Latin Grammy.
     static func isGolden(artist: String, composer: String) -> Bool {
-        hasWinner(in: artist) || (!composer.isEmpty && hasWinner(in: composer))
+        // Nearly every big reggaeton artist has a Latin Grammy, so counting featured artists
+        // and every songwriter turned most songs gold (56 of 80 in the user's playlist, 28 Nov).
+        // The rule the user chose: always for Vibarco's songs, otherwise only when the main
+        // (first-credited) artist is a winner.
+        vibarcoCredit(artist: artist, composer: composer) != nil || mainArtistIsWinner(artist)
+    }
+
+    /// The first artist credited ("Feid" in "Feid, Mora & Eladio Carrión"), or the whole field
+    /// when it's itself a known name (duos such as "Wisin & Yandel").
+    static func mainArtistIsWinner(_ artistField: String) -> Bool {
+        let whole = normalize(artistField)
+        if names.contains(whole) || extra.contains(whole) { return true }
+        var first = artistField
+        for separator in separators {
+            first = first.components(separatedBy: separator).first ?? first
+        }
+        let key = normalize(first)
+        return !key.isEmpty && (names.contains(key) || extra.contains(key))
     }
 
     /// The bits of `text` inside “…”, "…", «…», '…' or (…).
