@@ -124,8 +124,24 @@ final class NowPlayingSaverView: ScreenSaverView {
         model.isShown = true
         backdrop.setMotionEnabled(motionEnabled)
         wall.setMotionEnabled(motionEnabled)
+        holdCardBriefly()
         stateStamp = nil
         reload()
+    }
+
+    /// Keeps this saver's own card hidden for `cardDelay`, then lets `reload` decide (it stays
+    /// hidden if the Mac locked meanwhile — the app's card shows there instead).
+    private func holdCardBriefly() {
+        guard !isThumbnail else { cardMayShow = true; return }
+        cardMayShow = false
+        cardDelayGeneration += 1
+        let gen = cardDelayGeneration
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.cardDelay) { [weak self] in
+            guard let self, gen == self.cardDelayGeneration else { return }
+            self.cardMayShow = true
+            self.stateStamp = nil
+            self.reload()
+        }
     }
 
     private func notifySaverStoppedIfNeeded() {
@@ -186,6 +202,10 @@ final class NowPlayingSaverView: ScreenSaverView {
     private var backdropCoverName: String?
     private var cardCoverName: String?
     private var cardCoverGeneration = 0
+    /// False for `cardDelay` after each start (see `reload`).
+    private var cardMayShow = false
+    private static let cardDelay: TimeInterval = 1.0
+    private var cardDelayGeneration = 0
 
     private func reload() {
         guard isActive else { return }
@@ -228,7 +248,10 @@ final class NowPlayingSaverView: ScreenSaverView {
         // Once the Mac is locked the app's lock-screen panel draws the player at this exact
         // spot, on top of the saver — drawing it here too showed a second, stale copy behind
         // it. So the saver keeps only the backdrop then (the settings thumbnail always shows it).
-        state.showsCard = isThumbnail || !(json["locked"] as? Bool ?? false)
+        // Its own card waits a moment after the saver starts: the Mac usually locks a beat
+        // later and the app's lock-screen card grows in at this same spot, and for that beat
+        // both showed — the saver's already full-size behind the growing one ("double").
+        state.showsCard = isThumbnail || (cardMayShow && !(json["locked"] as? Bool ?? false))
 
         if let name = json["cover"] as? String {
             let url = Self.folder.appendingPathComponent(name)
