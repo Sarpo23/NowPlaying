@@ -71,6 +71,28 @@ final class ScreenSaverBridge {
         return session?["CGSSessionScreenIsLocked"] as? Bool ?? false
     }()
     private var isSaverRunning = false
+    /// While the saver runs and music plays, the position is published again every few
+    /// seconds: a restart with the keyboard's previous key posts no event, and the saver's bar
+    /// kept going from the old spot.
+    private var saverResync: Timer?
+    private static let saverResyncInterval: TimeInterval = 3
+
+    private func startSaverResync() {
+        saverResync?.invalidate()
+        let timer = Timer.scheduledTimer(withTimeInterval: Self.saverResyncInterval, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.isSaverRunning, self.poller.current?.isPlaying == true else { return }
+                self.publish()
+            }
+        }
+        timer.tolerance = 0.5
+        saverResync = timer
+    }
+
+    private func stopSaverResync() {
+        saverResync?.invalidate()
+        saverResync = nil
+    }
     private var coverStamp: Date?
     private var coverName: String?
     /// Bumped on every publish, so a slow progress read can't overwrite a newer state.
@@ -84,6 +106,11 @@ final class ScreenSaverBridge {
         try? FileManager.default.createDirectory(at: Self.historyFolder, withIntermediateDirectories: true)
         try? FileManager.default.createDirectory(at: Self.playedFolder, withIntermediateDirectories: true)
         poller.onUpdate { [weak self] _ in self?.publish() }
+        // The saver's bar too: republish with a fresh position when the song jumps.
+        poller.onPlayerEvent { [weak self] in
+            guard let self, self.isSaverRunning || self.isLocked else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in self?.publish() }
+        }
         // Positions go stale between track changes, so refresh as the saver comes up; and the
         // saver needs to know when the Mac locks (see `isLocked`).
         let events = [
@@ -100,8 +127,8 @@ final class ScreenSaverBridge {
                 MainActor.assumeIsolated {
                     guard let self else { return }
                     switch note.name.rawValue {
-                    case "com.apple.screensaver.didstart": self.isSaverRunning = true
-                    case "com.apple.screensaver.willstop", "com.apple.screensaver.didstop": self.isSaverRunning = false
+                    case "com.apple.screensaver.didstart": self.isSaverRunning = true; self.startSaverResync()
+                    case "com.apple.screensaver.willstop", "com.apple.screensaver.didstop": self.isSaverRunning = false; self.stopSaverResync()
                     case "com.apple.screenIsLocked": self.isLocked = true
                     case "com.apple.screenIsUnlocked": self.isLocked = false
                     default: break
