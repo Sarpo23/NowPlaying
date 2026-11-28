@@ -39,8 +39,8 @@ struct WidgetFaceModel {
     var isGolden: Bool = false
     /// Adds a small trophy before the gold title (the Latin Grammy edition only).
     var showsTrophy: Bool = false
-    /// A song by (or featuring) Mar Mejía: the highlight in red, with a heart instead of the
-    /// trophy (gift edition — Vibarco is marrying her).
+    /// A song by (or featuring) Mar Mejía: the highlight in red, without the trophy (gift
+    /// edition — Vibarco is marrying her).
     var isRed: Bool = false
     static let redLight = Color(red: 1.0, green: 0.5, blue: 0.5)
     static let redDeep = Color(red: 0.82, green: 0.16, blue: 0.24)
@@ -378,10 +378,7 @@ struct WidgetSongText: View {
         let text = VStack(alignment: alignment, spacing: 2) {
             if model.isGolden {
                 HStack(spacing: 4) {
-                    if model.isRed {
-                        Image(systemName: "heart.fill")
-                            .font(.system(size: titleSize - 1, weight: .semibold))
-                    } else if model.showsTrophy {
+                    if model.showsTrophy, !model.isRed {   // Mar Mejía's songs: just the red, no icon
                         Image(systemName: "trophy.fill")
                             .font(.system(size: titleSize - 1, weight: .semibold))
                     }

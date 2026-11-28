@@ -1388,7 +1388,7 @@ class MusicPoller: NSObject {
             let golden = isGolden(info)
             let red = isRed(info)
             d?.set(golden, forKey: "trackGolden")
-            d?.set(golden && !red, forKey: "trackTrophy")   // a heart instead for Mar Mejía
+            d?.set(golden && !red, forKey: "trackTrophy")   // no trophy on Mar Mejía's songs
             d?.set(red, forKey: "trackRed")
         } else {
             ["trackTitle", "trackArtist", "trackAlbum", "trackGolden", "trackTrophy", "trackRed"].forEach { d?.removeObject(forKey: $0) }
