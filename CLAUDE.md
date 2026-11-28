@@ -68,6 +68,10 @@ swapped for the blurred cover and restored at unlock. Pitfalls already fixed: pe
 (restore only reaches the visible Space → `repairStuckCovers()` on Space change), originals saved
 per display **UUID**, and moved picture files (`resolve()` finds them by name under ~/Pictures).
 On 19 Nov a stuck ASUS cover upset the user — be careful here.
+**System cache**: macOS caches every desktop picture as full-size BMPs in
+`~/Library/Containers/com.apple.wallpaper.agent/.../extension-com.apple.wallpaper.extension.image`,
+named `<sha256(path)>-W-H-…`, and never cleans it — one cover per song made it 30 GB (27 Nov).
+`purgeSystemCache(for:)` deletes the entries of covers we remove. Keep it if the swap changes.
 
 ## Screen saver
 
@@ -91,12 +95,17 @@ On 19 Nov a stuck ASUS cover upset the user — be careful here.
 Songs starred in Apple Music (`TrackInfo.isFavorite`, read with the track) get the gold look:
 gold glow/bar/title on the card (`LockScreenModel.isGolden`, `CoverAssets.goldGlow`), the saver's
 `GoldHaloView` (static, rasterised — only costs while shown), and the widget's gold title +
-`WidgetGoldEdge` (group key `trackGolden`). Spotify can't tell liked songs. The branch
+`WidgetGoldEdge` (group key `trackGolden`) — a soft amber glow from the edges, no hard line (the user
+chose it 28 Nov to match the saver halo), plus a gold divider between the clocks. It lives in the
+widget's container background on purpose: macOS fades that while an app is in front, and the user
+wants the glow gone then. The backdrop sits on a widget-sized `Color.clear` so the glow's frame
+matches the widget (otherwise it came out thinner at the top and bottom). Spotify can't tell liked songs. The branch
 `latin-grammy-gold` (a gift version for the user's cousin; never merge it into main) adds Latin
 Grammy winners (`LatinGrammy.swift`) and a trophy (`showsTrophy`, key `trackTrophy`).
 
 ## Things the user explicitly does NOT want
 
+- **The cover as desktop/lock-screen wallpaper** (`lockScreenWallpaperEnabled`): the user hates it and keeps it OFF — they want their own wallpaper; the blurred cover belongs only in the screen saver. Never turn it back on.
 - Keeping the display awake on the lock screen. A neutral placeholder cover (wants the real one).
 - Catalog / "other albums" covers in the wall. A restyle of the widget (likes its minimal look).
 - Full-screen test windows (one trapped them) — use off-screen rendering or ask first.

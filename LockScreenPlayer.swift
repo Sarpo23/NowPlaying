@@ -1,6 +1,7 @@
 import AppKit
 import CoreAudio
 import CoreImage
+import CryptoKit
 import SwiftUI
 import os.log
 
@@ -986,8 +987,39 @@ private final class LockScreenWallpaper {
 
     private func removeRenderedCovers(except keep: URL?) {
         let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
-        for file in files where file.lastPathComponent != keep?.lastPathComponent {
+        let gone = files.filter { $0.lastPathComponent != keep?.lastPathComponent }
+        for file in gone {
             try? FileManager.default.removeItem(at: file)
+        }
+        Self.purgeSystemCache(for: gone)
+    }
+
+    /// macOS keeps a full-size BMP (20–60 MB, one per display size) of every desktop picture it
+    /// has shown, in the wallpaper agent's cache, and never deletes them. Each song's cover is a
+    /// new file, so that cache grew to 30 GB by Nov 2026. Its files are named
+    /// `<sha256 of the picture's path>-<width>-<height>-…bmp`, so the entries of the covers we
+    /// just deleted can be found and removed exactly; the user's own pictures are never touched.
+    private static let systemCacheFolder = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent("Library/Containers/com.apple.wallpaper.agent/Data/Library/Caches/com.apple.wallpaper.caches/extension-com.apple.wallpaper.extension.image")
+
+    private static func purgeSystemCache(for covers: [URL]) {
+        guard !covers.isEmpty else { return }
+        let prefixes = Set(covers.map { url in
+            SHA256.hash(data: Data(url.path.utf8)).map { String(format: "%02x", $0) }.joined()
+        })
+        let folder = systemCacheFolder
+        Task.detached(priority: .utility) {
+            let names: [String]
+            do { names = try FileManager.default.contentsOfDirectory(atPath: folder.path) } catch {
+                lockLog.error("can't read the wallpaper cache: \(error.localizedDescription, privacy: .public)")
+                return
+            }
+            var removed = 0
+            for name in names {
+                guard let hash = name.split(separator: "-").first, prefixes.contains(String(hash)) else { continue }
+                if (try? FileManager.default.removeItem(at: folder.appendingPathComponent(name))) != nil { removed += 1 }
+            }
+            if removed > 0 { lockLog.notice("removed \(removed) cached wallpaper copies of old covers") }
         }
     }
 

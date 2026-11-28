@@ -44,7 +44,10 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             let window = NSWindow(contentViewController: controller)
             window.setContentSize(NSSize(width: SettingsView.width, height: 600))
             window.title = "NowPlaying"
-            window.styleMask = [.titled, .closable]
+            window.styleMask = [.titled, .closable, .resizable]
+            // Only the height can be changed; the tab scrolls when the window is shorter.
+            window.contentMinSize = NSSize(width: SettingsView.width, height: 260)
+            window.contentMaxSize = NSSize(width: SettingsView.width, height: 4000)
             window.isReleasedWhenClosed = false
             window.delegate = self
             settingsWindow = window
@@ -54,13 +57,22 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         NSApp.activate(ignoringOtherApps: true)
     }
 
-    /// Resizes the Settings window to the open tab, keeping its title bar where it is.
+    /// Fits the Settings window to the open tab (on opening and on switching tabs), no taller
+    /// than the screen, keeping its title bar where it is. The user can resize it after.
     private func setSettingsHeight(_ height: CGFloat) {
         guard let window = settingsWindow, height > 100 else { return }
-        let content = NSSize(width: SettingsView.width, height: height.rounded(.up))
+        var maxContent = CGFloat.greatestFiniteMagnitude
+        if let visible = (window.screen ?? NSScreen.main)?.visibleFrame {
+            let titleBar = window.frame.height - window.contentRect(forFrameRect: window.frame).height
+            maxContent = visible.maxY - visible.minY - titleBar - 20
+        }
+        let content = NSSize(width: SettingsView.width, height: min(height.rounded(.up), maxContent))
         guard window.contentRect(forFrameRect: window.frame).size != content else { return }
         var frame = window.frameRect(forContentRect: NSRect(origin: .zero, size: content))
         frame.origin = NSPoint(x: window.frame.minX, y: window.frame.maxY - frame.height)
+        if let visible = (window.screen ?? NSScreen.main)?.visibleFrame, frame.minY < visible.minY {
+            frame.origin.y = visible.minY   // grown past the bottom of the screen: move it up
+        }
         window.setFrame(frame, display: true, animate: window.isVisible)
     }
 

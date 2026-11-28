@@ -78,6 +78,14 @@ struct SettingsView: View {
     }
 
     @State private var tab = Tab.widget
+    /// Heights for fitting the window to the open tab: the tab's own, the space the scroll
+    /// view has, and the whole view (tab bar + scroll view + footer).
+    @State private var tabHeight: CGFloat = 0
+    @State private var viewportHeight: CGFloat = 0
+    @State private var totalHeight: CGFloat = 0
+    /// Set on opening and on switching tabs: the next measured tab height resizes the window
+    /// once. In between, the window keeps whatever height the user gave it.
+    @State private var fitPending = false
 
     @State private var fontSize: Double
     @State private var fontWeight: String
@@ -174,10 +182,24 @@ struct SettingsView: View {
             .padding(.top, 14)
             .padding(.bottom, 6)
 
-            switch tab {
-            case .widget:      widgetTab
-            case .lockScreen:  lockScreenTab
-            case .screenSaver: screenSaverTab
+            // The tab scrolls when the window is shorter than it: the window can be resized
+            // (in height), and on opening or switching tabs it fits the tab, up to the screen.
+            ScrollView(.vertical) {
+                Group {
+                    switch tab {
+                    case .widget:      widgetTab
+                    case .lockScreen:  lockScreenTab
+                    case .screenSaver: screenSaverTab
+                    }
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                    tabHeight = height
+                    fitWindowIfPending()
+                }
+            }
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                viewportHeight = height
             }
 
             Divider()
@@ -192,15 +214,15 @@ struct SettingsView: View {
             .padding(.vertical, 10)
         }
         .frame(width: Self.width)
-        // As tall as the open tab needs; the window follows (see AppDelegate.openSettings).
-        .fixedSize(horizontal: false, vertical: true)
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
-            // After this layout pass, not during it.
-            DispatchQueue.main.async { onHeightChange(height) }
+            totalHeight = height
         }
-        .frame(maxHeight: .infinity, alignment: .top)
-        .onAppear(perform: refreshPreview)
+        .onAppear {
+            fitPending = true
+            refreshPreview()
+        }
         .onChange(of: tab) { _, newTab in
+            fitPending = true
             if newTab == .widget { refreshPreview() }
         }
         .onDisappear {
@@ -431,6 +453,15 @@ struct SettingsView: View {
 
     /// A grouped form exactly as tall as its rows, so the window can size itself to the tab
     /// instead of scrolling.
+    /// Asks the window to fit the open tab (tab bar + whole tab + footer), once.
+    private func fitWindowIfPending() {
+        guard fitPending, tabHeight > 0, totalHeight > 0 else { return }
+        fitPending = false
+        let wanted = totalHeight - viewportHeight + tabHeight
+        // After this layout pass, not during it.
+        DispatchQueue.main.async { onHeightChange(wanted) }
+    }
+
     private func settingsForm<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
         Form(content: content)
             .formStyle(.grouped)

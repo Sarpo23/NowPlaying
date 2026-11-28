@@ -278,7 +278,7 @@ struct WidgetClocksRow: View {
             // (ProgressView(timerInterval:)), but that made NotificationCenter and WindowServer
             // redraw the widget continuously and drained the battery.
             Capsule()
-                .fill(Color.white.opacity(0.25))
+                .fill(model.isGolden ? WidgetFaceModel.goldDeep.opacity(0.6) : Color.white.opacity(0.25))
                 .frame(width: 1.5, height: clockSize * 1.15)
             Spacer()
             WidgetClock(model: model, zone: model.city2Zone, city: model.city2Label,
@@ -475,19 +475,30 @@ struct PositionedImage: View {
 }
 
 
-/// A fine gold line along the widget's edge, with a soft glow inside it, for a highlighted
-/// song. Drawn over the backdrop, so it follows the widget's own rounded shape.
-struct WidgetGoldEdge: View {
+/// A soft gold light coming in from the widget's edges for a highlighted song — no hard line,
+/// the same idea as the screen saver's `GoldHaloView`: a wide amber glow with a paler, tighter
+/// glow right at the edge for the shine. (The shape is a parameter only so previews outside a
+/// widget, where `ContainerRelativeShape` is a plain rectangle, can pass the real corners.)
+struct WidgetGoldEdge<S: InsettableShape>: View {
+    var shape: S
+
+    private static var amber: Color { Color(red: 0.95, green: 0.65, blue: 0.22) }
+    private static var pale: Color { Color(red: 1.0, green: 0.88, blue: 0.6) }
+
     var body: some View {
         ZStack {
-            ContainerRelativeShape()
-                .strokeBorder(WidgetFaceModel.goldDeep.opacity(0.55), lineWidth: 6)
-                .blur(radius: 6)
-            ContainerRelativeShape()
-                .strokeBorder(LinearGradient(colors: [WidgetFaceModel.goldLight, WidgetFaceModel.goldDeep],
-                                             startPoint: .topLeading, endPoint: .bottomTrailing),
-                              lineWidth: 1.2)
+            shape.strokeBorder(Self.amber, lineWidth: 9)
+                .blur(radius: 9)
+                .opacity(0.6)
+            shape.strokeBorder(Self.pale, lineWidth: 2.5)
+                .blur(radius: 3)
+                .opacity(0.45)
         }
+        .clipShape(shape)
         .allowsHitTesting(false)
     }
+}
+
+extension WidgetGoldEdge where S == ContainerRelativeShape {
+    init() { self.init(shape: ContainerRelativeShape()) }
 }
