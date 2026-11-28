@@ -60,10 +60,11 @@ enum LatinGrammy {
     private static let vibarco: Set<String> = ["vibarco", "vicente jimenez", "vicente jimenez gomez", "vicente barco", "vicente barco jimenez", "vicente jimenez barco"]
 
     /// "Escrita por Vibarco" when he wrote the song (or sings it), for the card; nil otherwise.
-    static func vibarcoCredit(artist: String, composer: String) -> String? {
+    static func vibarcoCredit(title: String, artist: String, composer: String) -> String? {
         let wrote = credits(composer).contains(where: isVibarco)
         let sings = credits(artist).contains(where: isVibarco)
-        return wrote || sings ? "Escrita por Vibarco" : nil
+        // …or it's in his catalogue (Spotify gives no composer at all).
+        return wrote || sings || isVibarcoSong(title: title, artist: artist) ? "Escrita por Vibarco" : nil
     }
 
     /// His name comes in many forms ("Vicente Barco", "Vicente Jimenez Gomez",
@@ -76,12 +77,12 @@ enum LatinGrammy {
     }
 
     /// Whether a song goes gold: Vibarco wrote or sings it, or its main artist won a Latin Grammy.
-    static func isGolden(artist: String, composer: String) -> Bool {
+    static func isGolden(title: String, artist: String, composer: String) -> Bool {
         // Nearly every big reggaeton artist has a Latin Grammy, so counting featured artists
         // and every songwriter turned most songs gold (56 of 80 in the user's playlist, 28 Nov).
         // The rule the user chose: always for Vibarco's songs, otherwise only when the main
         // (first-credited) artist is a winner.
-        vibarcoCredit(artist: artist, composer: composer) != nil || mainArtistIsWinner(artist)
+        vibarcoCredit(title: title, artist: artist, composer: composer) != nil || mainArtistIsWinner(artist)
     }
 
     /// The first artist credited ("Feid" in "Feid, Mora & Eladio Carrión"), or the whole field
@@ -1312,4 +1313,214 @@ enum LatinGrammy {
         "zoe",
         "zoe band"
     ]
+}
+
+// MARK: - Vibarco's catalogue
+
+extension LatinGrammy {
+    /// Songs Vibarco wrote, from his Spotify songwriter page (artists.spotify.com/songwriter/
+    /// 7mkEFff7s3TBtl0mkwFU1l, 174 recordings, 28 Nov 2026): title, then the credited artists.
+    /// Spotify never tells the app who wrote a song, and streamed Apple Music songs often lack
+    /// the composer, so these are recognised by title and artist instead.
+    static let vibarcoSongs: [[String]] = [
+        ["#TETAS", "CA7RIEL", "Paco Amoroso"],
+        ["0%", "SANTOS BRAVOS"],
+        ["0% - Portuguese Version", "SANTOS BRAVOS"],
+        ["1 en 1 Millón", "Maluma"],
+        ["1%", "Paulo Londra", "Eladio Carrion"],
+        ["100 Años", "Carlos Rivera", "Maluma"],
+        ["100 Años - Con Calibre 50", "Carlos Rivera", "Maluma", "Calibre 50"],
+        ["11 PM", "Maluma"],
+        ["7 dias", "Sandoval", "Vibarco"],
+        ["A Vida Como Ela É", "Luísa Sonza"],
+        ["ADMV", "Maluma"],
+        ["Agua de Jamaica", "Maluma"],
+        ["Ahora Sí", "GALE"],
+        ["Alcancía", "Llane", "Reik", "KHEA"],
+        ["Ando Perdido", "Antonio José"],
+        ["Asiento De Atrás", "Vibarco"],
+        ["Así Así", "FARIANA", "Maluma"],
+        ["Atención", "Anitta"],
+        ["Ave Maria", "Maluma"],
+        ["Ay Ay Ay", "CA7RIEL", "Paco Amoroso", "Anderson .Paak"],
+        ["BABY GANGSTA", "CA7RIEL", "Paco Amoroso"],
+        ["Bayamón", "ELENA ROSE"],
+        ["Bendita", "Las Villa", "Llane"],
+        ["Beto’s Horns - fred remix", "Fred again..", "CA7RIEL", "Paco Amoroso"],
+        ["Bikini", "Maluma"],
+        ["Boy Toy", "Maluma"],
+        ["Buscando", "Vibarco"],
+        ["COCO LOCO", "Maluma"],
+        ["Cabron", "Vibarco"],
+        ["Casi algo", "You Andy", "Vibarco", "Hotline"],
+        ["Castigo", "MAR MEJÍA"],
+        ["Champions (WC 26)", "IShowSpeed"],
+        ["Chocolate", "Maluma"],
+        ["Club classics featuring bb trickz", "Charli xcx", "Bb trickz"],
+        ["Cohete", "Shakira", "Rauw Alejandro"],
+        ["Consejos", "MYGUEL", "Vibarco"],
+        ["De To'", "Sofía Reyes"],
+        ["De buena que sí (feat. Luny Tunes)", "Maluma", "Luny Tunes"],
+        ["Desayun-Arte", "Maluma"],
+        ["Dime (Masters en Parranda)", "Carlos Vives", "Gusi", "Llane"],
+        ["Dimension", "Vibarco"],
+        ["Dinero Tiene Cualquiera", "Maluma"],
+        ["Domingo", "GALE"],
+        ["EL DÍA DEL AMIGO", "CA7RIEL", "Paco Amoroso"],
+        ["EL ÚNICO", "CA7RIEL", "Paco Amoroso"],
+        ["EN EL CENTRO DE LA CAMA", "Aitana"],
+        ["El 100", "Sofía Reyes", "DannyLux"],
+        ["El Humo - Canción Original De La Película \"Lo Dejo Cuando Quiera\"", "Lola Indigo"],
+        ["El Ultimo Beso", "SpreadLof"],
+        ["Escote", "Vibarco"],
+        ["Fantasma", "Vibarco"],
+        ["Fino", "Llane", "Danny Ocean"],
+        ["Flores", "Kenia Os"],
+        ["Fuego", "Vibarco"],
+        ["GLAMPING", "Paulo Londra"],
+        ["GRACIAS", "Paulo Londra"],
+        ["Gatitas", "Bad Gyal"],
+        ["Gato Negro", "GALE"],
+        ["Gitana", "ROB"],
+        ["Goo Goo Ga Ga", "CA7RIEL", "Paco Amoroso", "Jack Black"],
+        ["Good Moaning", "Mik Mish", "Vibarco"],
+        ["Guaro", "Beéle"],
+        ["Guerra", "MAR MEJÍA"],
+        ["HP", "Maluma"],
+        ["Ha Ha", "CA7RIEL", "Paco Amoroso"],
+        ["Hasta Jesús Tuvo un Mal Día", "CA7RIEL", "Paco Amoroso", "Sting"],
+        ["Himno del Mediocre", "CA7RIEL", "Paco Amoroso"],
+        ["Honest", "Mik Mish", "Vibarco"],
+        ["Humedad", "Maluma"],
+        ["Háblame", "Vibarco"],
+        ["IMPOSTOR", "CA7RIEL", "Paco Amoroso"],
+        ["Inmadura", "GALE"],
+        ["Instinto Natural (feat. Sech)", "Maluma", "Sech"],
+        ["Itamambuca", "Paulo Londra", "Luísa Sonza"],
+        ["Joder", "Vibarco"],
+        ["KAWASAKI - &TEAM Remix", "SANTOS BRAVOS", "TEAM"],
+        ["LUNA", "Lola Indigo"],
+        ["La Burbuja", "Maluma"],
+        ["La Carta", "Las Villa"],
+        ["La Dieta", "Sharlene"],
+        ["La Puerta", "YEИDRY"],
+        ["La Razón", "Ana Mena", "GALE"],
+        ["Lo Que Puede Pasar", "GALE"],
+        ["Lo Quiero Ya !", "CA7RIEL", "Paco Amoroso", "Fred again.."],
+        ["Londres", "Vibarco"],
+        ["Love (feat. Charly Black)", "Maluma", "Charly Black"],
+        ["Low Key", "Vibarco"],
+        ["Luz Prendida", "Vibarco"],
+        ["MALA VIDA", "Kayfex", "Vibarco"],
+        ["MARIANA", "Vibarco"],
+        ["MI DIOSA", "CA7RIEL", "Paco Amoroso"],
+        ["MI VERSIÓN", "Paulo Londra"],
+        ["Malo Pa Fingir", "Neeus"],
+        ["Me Contradigo", "Neeus"],
+        ["Mentira", "Vibarco", "Nibal"],
+        ["Mi Novia Tiene Novia", "Argüello", "Mik Mish", "Vibarco"],
+        ["Millonario", "West Blanco", "Vibarco", "Zenzei"],
+        ["MiuMiu", "Sofía Reyes", "Luísa Sonza", "RaiNao"],
+        ["Money", "MAR MEJÍA"],
+        ["Muero", "CA7RIEL", "Paco Amoroso"],
+        ["Mujer Maravilla", "Paulo Londra"],
+        ["Mundos Aparte", "Vibarco"],
+        ["Más Cara", "Bad Gyal"],
+        ["NANAENA", "Paulo Londra", "Rvfv"],
+        ["NENA VUDÚ", "NAIZA", "Lorduy", "Vibarco"],
+        ["NEXT", "Paulo Londra"],
+        ["Nada Nuevo", "CA7RIEL", "Paco Amoroso"],
+        ["No Es Lo Mío", "Luísa Sonza"],
+        ["No Me Sirve Más", "CA7RIEL", "Paco Amoroso"],
+        ["No Te Hagas la Loca", "Bad Hombre", "Andy Rivera"],
+        ["Now or Never - Radio Edit", "Allen Wish", "Vibarco"],
+        ["Náufrago", "Vibarco"],
+        ["Ojos Rojos", "Nicky Jam"],
+        ["PELINEGRA", "Ryan Castro", "Major Lazer", "America Foster"],
+        ["PENDULUM", "Major Lazer", "Diplo", "America Foster"],
+        ["PEPPA POT", "Major Lazer", "Diplo", "America Foster"],
+        ["PIRLO", "CA7RIEL", "Paco Amoroso"],
+        ["PVSL", "Paulo Londra"],
+        ["Pandora", "Vibarco", "Jaycob Duque"],
+        ["Pares", "e//a", "Vibarco"],
+        ["Peligrosa", "Maluma"],
+        ["Perspectiva", "GALE"],
+        ["Por Si las Dudas", "GALE", "LAGOS"],
+        ["Pose", "Llane"],
+        ["Puede Ser", "Vibarco"],
+        ["Puñales", "Llane", "Boza"],
+        ["Que Ironia", "Cheo Gallego", "Vibarco"],
+        ["Qué Mentira", "MAR MEJÍA"],
+        ["RE FORRO", "CA7RIEL", "Paco Amoroso"],
+        ["Recién Soltera", "Paulo Londra"],
+        ["RoTATe wiTh aMeRiCa FOsTeR, sKiLLiBeNg aNd bEAM", "Major Lazer", "Diplo", "America Foster", "Skillibeng", "BEAM"],
+        ["Rulay", "Maluma"],
+        ["SANTA", "Vibarco", "Kapla y Miky"],
+        ["SIN CADENAS", "Paulo Londra"],
+        ["Safada", "Luísa Sonza", "Young Miko"],
+        ["Salamera (Cleo)", "Vibarco"],
+        ["Samurai (feat. Big Soto)", "LIT killah", "Big Soto"],
+        ["Santorini", "Beéle", "Farruko"],
+        ["Santorini - Remix", "Beéle", "Farruko", "Jason Derulo"],
+        ["Segundo", "Maluma"],
+        ["Selene (Luna)", "Vibarco"],
+        ["Shhh (Calla')", "Maluma"],
+        ["Si Me Ven Llorando", "Sofía Reyes"],
+        ["Sigo Aquí", "Vibarco"],
+        ["Sin Ti", "Morat", "Jay Wheeler"],
+        ["Skittles", "GALE"],
+        ["Solo", "Vibarco"],
+        ["Soy Increíble", "CA7RIEL", "Paco Amoroso"],
+        ["TANTO", "West Blanco", "Vibarco"],
+        ["TUSSI", "Victor Cardenas"],
+        ["Tal Vez", "offrami", "Vibarco"],
+        ["Tanta Figura", "Vibarco"],
+        ["Tarantino", "Pol Granch", "GALE"],
+        ["Timezones", "Vibarco", "David Nova", "MAR MEJÍA"],
+        ["Todo Ray !", "CA7RIEL", "Paco Amoroso"],
+        ["Tonika (feat. Ziggy Marley)", "Maluma", "Ziggy Marley"],
+        ["Tormenta Mágica", "Vibarco", "Slay Fox"],
+        ["Tres", "Vibarco", "MAR MEJÍA"],
+        ["Trofeo", "Maluma", "Yandel"],
+        ["Tu Gata", "Luísa Sonza", "Sebastian Yatra"],
+        ["Uh-huh (Ajá)", "Frank Ray"],
+        ["Un Mes Sin Dormir", "Vibarco"],
+        ["Una Vez Más", "Vibarco"],
+        ["VIRAL - SANTOS BRAVOS Remix", "BOYNEXTDOOR", "SANTOS BRAVOS"],
+        ["Vacío", "Manuel Turizo"],
+        ["Vasos de Papel", "Vibarco"],
+        ["Vida Loca", "CA7RIEL", "Paco Amoroso"],
+        ["Vuelves a Mi", "Jose Guerrero", "Vibarco"],
+        ["WOW", "Vibarco"],
+        ["Wepaje", "Andy Rivera"],
+        ["YA", "YEИDRY"],
+        ["supersexi", "ZECCA", "Emilia", "Bb trickz"],
+        ["¿Cómo Estás?", "Mike Bahía"],
+        ["⁠Beto’s Horns - Ezra Collective remix", "Fred again..", "CA7RIEL", "Paco Amoroso", "Ezra Collective"],
+    ]
+
+    /// Base title for matching: no "(feat. …)", "[Remix]" or " - Version" parts.
+    static func baseTitle(_ title: String) -> String {
+        var t = title
+        t = t.replacingOccurrences(of: "\\s*[\\(\\[].*?[\\)\\]]", with: "", options: .regularExpression)
+        if let dash = t.range(of: " - ") { t = String(t[..<dash.lowerBound]) }
+        return normalize(t)
+    }
+
+    /// Title → artist names (normalised), built once.
+    private static let vibarcoIndex: [String: [Set<String>]] = {
+        var index: [String: [Set<String>]] = [:]
+        for row in vibarcoSongs where !row.isEmpty {
+            index[baseTitle(row[0]), default: []].append(Set(row.dropFirst().map(normalize)))
+        }
+        return index
+    }()
+
+    /// True when `title` by `artist` is one of the songs in his catalogue: same base title and
+    /// at least one artist in common.
+    static func isVibarcoSong(title: String, artist: String) -> Bool {
+        guard let entries = vibarcoIndex[baseTitle(title)] else { return false }
+        let playing = Set(credits(artist))
+        return entries.contains { !$0.isDisjoint(with: playing) }
+    }
 }

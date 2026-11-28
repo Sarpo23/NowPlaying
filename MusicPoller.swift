@@ -142,7 +142,7 @@ class MusicPoller: NSObject {
     /// songwriter of it is a Latin Grammy winner — not for starred songs — and the gold switch
     /// in Settings is on.
     nonisolated static func isGolden(_ info: TrackInfo) -> Bool {
-        goldForFavorites && LatinGrammy.isGolden(artist: info.artist, composer: info.composer)
+        goldForFavorites && LatinGrammy.isGolden(title: info.title, artist: info.artist, composer: info.composer)
     }
     /// Posted by Settings when that switch changes, so everything redraws with or without gold.
     static let goldSettingDidChange = Notification.Name("samuel.NowPlaying.goldSettingDidChange")
