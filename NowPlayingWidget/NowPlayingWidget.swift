@@ -233,7 +233,8 @@ struct NowPlayingProvider: TimelineProvider {
             // Gold whenever the song is on the widget, playing or paused (the user asked for it
             // paused too).
             isGolden: !title.isEmpty && (d?.bool(forKey: "trackGolden") ?? false),
-            showsTrophy: d?.bool(forKey: "trackTrophy") ?? false)
+            showsTrophy: d?.bool(forKey: "trackTrophy") ?? false,
+            isRed: !title.isEmpty && (d?.bool(forKey: "trackRed") ?? false))
     }
 }
 
@@ -263,7 +264,7 @@ struct NowPlayingWidgetView: View {
                     .overlay { WidgetFaceBackdrop(model: entry.face) }
                     .clipped()
                     .overlay {
-                        if entry.face.isGolden { WidgetGoldEdge() }
+                        if entry.face.isGolden { WidgetGoldEdge(red: entry.face.isRed) }
                     }
             }
     }

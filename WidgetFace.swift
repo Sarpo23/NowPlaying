@@ -39,6 +39,11 @@ struct WidgetFaceModel {
     var isGolden: Bool = false
     /// Adds a small trophy before the gold title (the Latin Grammy edition only).
     var showsTrophy: Bool = false
+    /// A song by (or featuring) Mar Mejía: the highlight in red, with a heart instead of the
+    /// trophy (gift edition — Vibarco is marrying her).
+    var isRed: Bool = false
+    static let redLight = Color(red: 1.0, green: 0.5, blue: 0.5)
+    static let redDeep = Color(red: 0.82, green: 0.16, blue: 0.24)
 
     /// The gold of the lock screen and saver (`CoverGlow.gold`), in two tones for a sheen.
     static let goldLight = Color(red: 1.0, green: 0.86, blue: 0.5)
@@ -278,7 +283,8 @@ struct WidgetClocksRow: View {
             // (ProgressView(timerInterval:)), but that made NotificationCenter and WindowServer
             // redraw the widget continuously and drained the battery.
             Capsule()
-                .fill(model.isGolden ? WidgetFaceModel.goldDeep.opacity(0.6) : Color.white.opacity(0.25))
+                .fill(model.isRed ? WidgetFaceModel.redDeep.opacity(0.6)
+                      : model.isGolden ? WidgetFaceModel.goldDeep.opacity(0.6) : Color.white.opacity(0.25))
                 .frame(width: 1.5, height: clockSize * 1.15)
             Spacer()
             WidgetClock(model: model, zone: model.city2Zone, city: model.city2Label,
@@ -372,7 +378,10 @@ struct WidgetSongText: View {
         let text = VStack(alignment: alignment, spacing: 2) {
             if model.isGolden {
                 HStack(spacing: 4) {
-                    if model.showsTrophy {
+                    if model.isRed {
+                        Image(systemName: "heart.fill")
+                            .font(.system(size: titleSize - 1, weight: .semibold))
+                    } else if model.showsTrophy {
                         Image(systemName: "trophy.fill")
                             .font(.system(size: titleSize - 1, weight: .semibold))
                     }
@@ -380,7 +389,9 @@ struct WidgetSongText: View {
                         .font(.system(size: titleSize, weight: .semibold))
                         .lineLimit(1)
                 }
-                .foregroundStyle(LinearGradient(colors: [WidgetFaceModel.goldLight, WidgetFaceModel.goldDeep],
+                .foregroundStyle(LinearGradient(colors: model.isRed
+                                                    ? [WidgetFaceModel.redLight, WidgetFaceModel.redDeep]
+                                                    : [WidgetFaceModel.goldLight, WidgetFaceModel.goldDeep],
                                                 startPoint: .top, endPoint: .bottom))
             } else {
                 Text(model.title)
@@ -481,16 +492,18 @@ struct PositionedImage: View {
 /// widget, where `ContainerRelativeShape` is a plain rectangle, can pass the real corners.)
 struct WidgetGoldEdge<S: InsettableShape>: View {
     var shape: S
+    /// Red instead of gold (Mar Mejía's songs).
+    var red = false
 
-    private static var amber: Color { Color(red: 0.95, green: 0.65, blue: 0.22) }
-    private static var pale: Color { Color(red: 1.0, green: 0.88, blue: 0.6) }
+    private var amber: Color { red ? Color(red: 0.90, green: 0.18, blue: 0.26) : Color(red: 0.95, green: 0.65, blue: 0.22) }
+    private var pale: Color { red ? Color(red: 1.0, green: 0.62, blue: 0.62) : Color(red: 1.0, green: 0.88, blue: 0.6) }
 
     var body: some View {
         ZStack {
-            shape.strokeBorder(Self.amber, lineWidth: 9)
+            shape.strokeBorder(amber, lineWidth: 9)
                 .blur(radius: 9)
                 .opacity(0.6)
-            shape.strokeBorder(Self.pale, lineWidth: 2.5)
+            shape.strokeBorder(pale, lineWidth: 2.5)
                 .blur(radius: 3)
                 .opacity(0.45)
         }
@@ -500,5 +513,5 @@ struct WidgetGoldEdge<S: InsettableShape>: View {
 }
 
 extension WidgetGoldEdge where S == ContainerRelativeShape {
-    init() { self.init(shape: ContainerRelativeShape()) }
+    init(red: Bool = false) { self.init(shape: ContainerRelativeShape(), red: red) }
 }

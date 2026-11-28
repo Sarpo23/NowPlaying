@@ -19,6 +19,8 @@ nonisolated struct CoverAssets: @unchecked Sendable {
     let glow: NSImage?
     /// The same glow in gold, for highlighted songs (`LockScreenModel.isGolden`).
     let goldGlow: NSImage?
+    /// The same glow in red, for Mar Mejía's songs (`LockScreenModel.isRed`).
+    let redGlow: NSImage?
     let blurredSoft: CGImage?
     let blurredDeep: CGImage?
 
@@ -43,9 +45,11 @@ nonisolated struct CoverAssets: @unchecked Sendable {
         let art = image ?? NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
         let glow = CoverGlow.image(for: cg, side: LockScreenPlayerView.artworkSize)
         let goldGlow = glow.flatMap(CoverGlow.gilded)
+        let redGlow = glow.flatMap(CoverGlow.reddened)
         let soft = CoverTransitionView.blurred(cg, by: CoverTransitionView.softness[0], side: 256)
         let deep = CoverTransitionView.blurred(cg, by: CoverTransitionView.softness[1], side: 128)
-        return CoverAssets(artwork: art, sharpCG: cg, glow: glow, goldGlow: goldGlow, blurredSoft: soft, blurredDeep: deep)
+        return CoverAssets(artwork: art, sharpCG: cg, glow: glow, goldGlow: goldGlow, redGlow: redGlow,
+                           blurredSoft: soft, blurredDeep: deep)
     }
 }
 
@@ -68,6 +72,8 @@ final class LockScreenModel {
     /// A highlighted song — one you've starred in Apple Music (in the Latin Grammy edition, also
     /// a winner's song): the glow and progress bar turn gold.
     var isGolden = false
+    /// A song by (or featuring) Mar Mejía: the same highlight, in red instead of gold.
+    var isRed = false
     /// A gold credit line shown instead of the album ("Escrita por Vibarco"), or nil.
     var credit: String?
     /// SF Symbol for where the sound is going (AirPods, the Mac's speakers, AirPlay…).
@@ -262,11 +268,19 @@ enum CoverGlow {
 
     /// `glow` recoloured to gold: its light and shape kept (so it still follows the cover), its
     /// colours replaced by a warm gold, a little brighter so it reads as gold, not brown.
-    nonisolated static func gilded(_ glow: NSImage) -> NSImage? {
+    nonisolated static func gilded(_ glow: NSImage) -> NSImage? { tinted(glow, gold) }
+
+    /// Deep warm red for Mar Mejía's songs (glow and progress bar).
+    nonisolated static let red = (red: 0.93, green: 0.22, blue: 0.30)
+
+    /// `glow` recoloured to red, the same way as `gilded`.
+    nonisolated static func reddened(_ glow: NSImage) -> NSImage? { tinted(glow, red) }
+
+    private nonisolated static func tinted(_ glow: NSImage, _ color: (red: Double, green: Double, blue: Double)) -> NSImage? {
         guard let cg = glow.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
         let tinted = CIImage(cgImage: cg)
             .applyingFilter("CIColorMonochrome", parameters: [
-                kCIInputColorKey: CIColor(red: gold.red, green: gold.green, blue: gold.blue),
+                kCIInputColorKey: CIColor(red: color.red, green: color.green, blue: color.blue),
                 kCIInputIntensityKey: 1.0,
             ])
             .applyingFilter("CIColorControls", parameters: [kCIInputBrightnessKey: 0.08, kCIInputSaturationKey: 1.25])
@@ -397,7 +411,8 @@ struct LockScreenPlayerView: View {
         // re-rasterises the shadow alpha mask during cover transitions.
         .background {
             ZStack {
-                if let glow = (model.isGolden ? model.coverAssets?.goldGlow : nil) ?? model.glow {
+                if let glow = (model.isRed ? model.coverAssets?.redGlow : nil)
+                    ?? (model.isGolden ? model.coverAssets?.goldGlow : nil) ?? model.glow {
                     DissolvingImage(image: glow)
                         .frame(width: Self.artworkSize + CoverGlow.reach * 2,
                                height: Self.artworkSize + CoverGlow.reach * 2)
@@ -425,7 +440,11 @@ struct LockScreenPlayerView: View {
                 Text(model.title)
                     .font(.system(size: 15, weight: .semibold))
                     // Gold for highlighted songs, in the same two tones as the widget's title.
-                    .foregroundStyle(model.isGolden
+                    .foregroundStyle(model.isRed
+                        ? AnyShapeStyle(LinearGradient(colors: [Color(red: 1.0, green: 0.5, blue: 0.5),
+                                                                Color(red: 0.82, green: 0.16, blue: 0.24)],
+                                                       startPoint: .top, endPoint: .bottom))
+                        : model.isGolden
                         ? AnyShapeStyle(LinearGradient(colors: [Color(red: 1.0, green: 0.86, blue: 0.5),
                                                                 Color(red: 0.86, green: 0.62, blue: 0.22)],
                                                        startPoint: .top, endPoint: .bottom))
@@ -698,7 +717,8 @@ private struct ProgressRow: View {
                 positionDate: model.positionDate,
                 isPlaying: model.isPlaying,
                 isShown: model.isShown,
-                isGolden: model.isGolden
+                isGolden: model.isGolden,
+                isRed: model.isRed
             )
             .frame(height: 3)
             TimelineView(.animation(minimumInterval: 1, paused: !model.isPlaying || !model.isShown)) { context in
@@ -729,13 +749,14 @@ private struct SmoothProgressBar: NSViewRepresentable {
     let isPlaying: Bool
     let isShown: Bool
     var isGolden = false
+    var isRed = false
 
     func makeNSView(context: Context) -> SmoothProgressBarView { SmoothProgressBarView() }
 
     func updateNSView(_ view: SmoothProgressBarView, context: Context) {
         view.update(position: position, duration: duration, positionDate: positionDate,
                     isPlaying: isPlaying, isShown: isShown)
-        view.setGolden(isGolden)
+        view.setGolden(isGolden, red: isRed)
     }
 }
 
@@ -788,14 +809,16 @@ final class SmoothProgressBarView: NSView {
     }
 
     private var isGolden = false
+    private var isRed = false
 
-    /// Gold fill for highlighted songs, white otherwise.
-    func setGolden(_ golden: Bool) {
-        guard golden != isGolden else { return }
+    /// Gold (or red, for Mar Mejía) fill for highlighted songs, white otherwise.
+    func setGolden(_ golden: Bool, red: Bool = false) {
+        guard golden != isGolden || red != isRed else { return }
         isGolden = golden
-        let gold = CoverGlow.gold
-        fillLayer.backgroundColor = golden
-            ? NSColor(srgbRed: gold.red, green: gold.green, blue: gold.blue, alpha: 1).cgColor
+        isRed = red
+        let tone = red ? CoverGlow.red : CoverGlow.gold
+        fillLayer.backgroundColor = golden || red
+            ? NSColor(srgbRed: tone.red, green: tone.green, blue: tone.blue, alpha: 1).cgColor
             : NSColor.white.withAlphaComponent(0.9).cgColor
     }
 

@@ -142,7 +142,13 @@ class MusicPoller: NSObject {
     /// songwriter of it is a Latin Grammy winner — not for starred songs — and the gold switch
     /// in Settings is on.
     nonisolated static func isGolden(_ info: TrackInfo) -> Bool {
-        goldForFavorites && LatinGrammy.isGolden(title: info.title, artist: info.artist, composer: info.composer)
+        goldForFavorites && (LatinGrammy.isGolden(title: info.title, artist: info.artist, composer: info.composer)
+                             || isRed(info))
+    }
+    /// Gift edition: songs by or featuring Mar Mejía (Vibarco's bride) get the highlight in red
+    /// — red wins over gold when both apply.
+    nonisolated static func isRed(_ info: TrackInfo) -> Bool {
+        goldForFavorites && LatinGrammy.featuresMarMejia(info.artist)
     }
     /// Posted by Settings when that switch changes, so everything redraws with or without gold.
     static let goldSettingDidChange = Notification.Name("samuel.NowPlaying.goldSettingDidChange")
@@ -1380,10 +1386,12 @@ class MusicPoller: NSObject {
             d?.set(info.isPlaying, forKey: "isPlaying")
             // Latin Grammy winners' songs show in gold on the widget, with a trophy.
             let golden = isGolden(info)
+            let red = isRed(info)
             d?.set(golden, forKey: "trackGolden")
-            d?.set(golden, forKey: "trackTrophy")
+            d?.set(golden && !red, forKey: "trackTrophy")   // a heart instead for Mar Mejía
+            d?.set(red, forKey: "trackRed")
         } else {
-            ["trackTitle", "trackArtist", "trackAlbum", "trackGolden", "trackTrophy"].forEach { d?.removeObject(forKey: $0) }
+            ["trackTitle", "trackArtist", "trackAlbum", "trackGolden", "trackTrophy", "trackRed"].forEach { d?.removeObject(forKey: $0) }
             d?.set(false, forKey: "isPlaying")
         }
     }

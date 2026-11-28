@@ -276,6 +276,7 @@ final class LockScreenPlayer {
         model.isPlaying = info.isPlaying
         model.source    = info.source
         model.isGolden  = MusicPoller.isGolden(info)   // Latin Grammy winners only, not starred songs
+        model.isRed     = MusicPoller.isRed(info)      // Mar Mejía: the same highlight in red
         model.credit    = LatinGrammy.vibarcoCredit(title: info.title, artist: info.artist, composer: info.composer)
         if trackChanged {
             progressGeneration += 1

@@ -57,6 +57,11 @@ enum LatinGrammy {
         return ([field] + parts + nicknames).map(normalize).filter { !$0.isEmpty }
     }
 
+    /// Mar Mejía — Vibarco is marrying her; her songs (or ones she's on) show in red.
+    static func featuresMarMejia(_ artistField: String) -> Bool {
+        credits(artistField).contains { $0 == "mar mejia" }
+    }
+
     /// The names Vibarco is credited under — this edition is a gift for him.
     /// Credits vary: "vibarco", "Vicente Jiménez", "Vicente Jimenez Gomez" (Sexy Magic),
     /// "Vicente Barco" (11PM) — and the two surnames together.

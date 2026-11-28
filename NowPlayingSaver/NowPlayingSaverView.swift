@@ -236,6 +236,8 @@ final class NowPlayingSaverView: ScreenSaverView {
             model.album      = json["album"] as? String ?? ""
             model.isPlaying  = json["isPlaying"] as? Bool ?? false
             model.isGolden   = json["golden"] as? Bool ?? false
+            model.isRed      = json["red"] as? Bool ?? false
+            goldHalo.setRed(model.isRed)
             model.credit     = (json["credit"] as? String).flatMap { $0.isEmpty ? nil : $0 }
             goldHalo.setVisible(hasTrack && model.isGolden)
         }
@@ -904,6 +906,20 @@ final class GoldHaloView: NSView {
         rim.path = path
         rim.shadowRadius = reach * 0.18
         rim.rasterizationScale = ring.rasterizationScale
+        CATransaction.commit()
+    }
+
+    /// Red instead of gold for Mar Mejía's songs (the halo is re-rasterised once on a change).
+    private var isRed = false
+    func setRed(_ red: Bool) {
+        guard red != isRed else { return }
+        isRed = red
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        ring.shadowColor = red ? NSColor(srgbRed: 0.90, green: 0.18, blue: 0.26, alpha: 1).cgColor
+                               : NSColor(srgbRed: 0.95, green: 0.65, blue: 0.22, alpha: 1).cgColor
+        rim.shadowColor = red ? NSColor(srgbRed: 1.0, green: 0.62, blue: 0.62, alpha: 1).cgColor
+                              : NSColor(srgbRed: 1.0, green: 0.88, blue: 0.6, alpha: 1).cgColor
         CATransaction.commit()
     }
 
