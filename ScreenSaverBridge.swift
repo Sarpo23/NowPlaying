@@ -244,6 +244,8 @@ final class ScreenSaverBridge {
                 "source": info.source.rawValue,
                 // Starred songs show in gold (the saver's halo, glow and bar).
                 "golden": MusicPoller.isGolden(info),   // Latin Grammy winners only
+                // "Escrita por Vibarco" under the title when he wrote the song.
+                "credit": LatinGrammy.vibarcoCredit(artist: info.artist, composer: info.composer) ?? "",
                 "output": output,
                 "position": progress?.position ?? 0,
                 "duration": progress?.duration ?? 0,

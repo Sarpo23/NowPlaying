@@ -39,18 +39,29 @@ enum LatinGrammy {
     /// True when the whole artist field, or any single artist in it, is a Latin Grammy winner.
     /// Names are compared whole, never as substrings, so "Fred again.." doesn't match "Fred".
     static func hasWinner(in artistField: String) -> Bool {
-        var parts = [artistField]
+        credits(artistField).contains { names.contains($0) || extra.contains($0) }
+    }
+
+    /// Every name credited in a field, normalised: the whole field, each artist in it, and
+    /// nicknames in quotes or brackets on their own (composers are often credited with their
+    /// real name plus the artist name: Vicente Jiménez “vibarco”).
+    private static func credits(_ field: String) -> [String] {
+        var parts = [field]
         for separator in separators {
             parts = parts.flatMap { $0.components(separatedBy: separator) }
         }
-        // Nicknames in quotes or brackets count on their own, as composers are often credited
-        // with their real name plus the artist name: Vicente Jiménez “vibarco”.
         let nicknames = parts.flatMap(quotedNames)
-        for candidate in [artistField] + parts + nicknames {
-            let key = normalize(candidate)
-            if !key.isEmpty, names.contains(key) || extra.contains(key) { return true }
-        }
-        return false
+        return ([field] + parts + nicknames).map(normalize).filter { !$0.isEmpty }
+    }
+
+    /// The names Vibarco is credited under — this edition is a gift for him.
+    private static let vibarco: Set<String> = ["vibarco", "vicente jimenez"]
+
+    /// "Escrita por Vibarco" when he wrote the song (or sings it), for the card; nil otherwise.
+    static func vibarcoCredit(artist: String, composer: String) -> String? {
+        let wrote = credits(composer).contains { vibarco.contains($0) }
+        let sings = credits(artist).contains { vibarco.contains($0) }
+        return wrote || sings ? "Escrita por Vibarco" : nil
     }
 
     /// A song goes gold when one of its artists — or, for Apple Music, one of its songwriters

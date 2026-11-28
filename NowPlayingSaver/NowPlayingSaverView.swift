@@ -216,6 +216,7 @@ final class NowPlayingSaverView: ScreenSaverView {
             model.album      = json["album"] as? String ?? ""
             model.isPlaying  = json["isPlaying"] as? Bool ?? false
             model.isGolden   = json["golden"] as? Bool ?? false
+            model.credit     = (json["credit"] as? String).flatMap { $0.isEmpty ? nil : $0 }
             goldHalo.setVisible(hasTrack && model.isGolden)
         }
         model.source       = (json["source"] as? String).flatMap(Source.init(rawValue:)) ?? .music

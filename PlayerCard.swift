@@ -68,6 +68,8 @@ final class LockScreenModel {
     /// A highlighted song — one you've starred in Apple Music (in the Latin Grammy edition, also
     /// a winner's song): the glow and progress bar turn gold.
     var isGolden = false
+    /// A gold credit line shown instead of the album ("Escrita por Vibarco"), or nil.
+    var credit: String?
     /// SF Symbol for where the sound is going (AirPods, the Mac's speakers, AirPlay…).
     var outputSymbol = "laptopcomputer"
     /// The output list over the cover: open or not, and what's in it (filled by the app when
@@ -431,7 +433,15 @@ struct LockScreenPlayerView: View {
                 Text(model.artist)
                     .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(.white.opacity(0.62))
-                if !model.album.isEmpty, model.album != model.title {
+                if let credit = model.credit {
+                    // In the album's place, so the card keeps its size.
+                    Text("✍️ " + credit)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(LinearGradient(colors: [Color(red: 1.0, green: 0.86, blue: 0.5),
+                                                                 Color(red: 0.86, green: 0.62, blue: 0.22)],
+                                                        startPoint: .top, endPoint: .bottom))
+                        .padding(.top, 1)
+                } else if !model.album.isEmpty, model.album != model.title {
                     Text(model.album)
                         .font(.system(size: 11, weight: .regular))
                         .foregroundStyle(.white.opacity(0.4))

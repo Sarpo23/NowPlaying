@@ -279,6 +279,7 @@ final class LockScreenPlayer {
         model.isPlaying = info.isPlaying
         model.source    = info.source
         model.isGolden  = MusicPoller.isGolden(info)   // Latin Grammy winners only, not starred songs
+        model.credit    = LatinGrammy.vibarcoCredit(artist: info.artist, composer: info.composer)
         if trackChanged {
             progressGeneration += 1
             model.isFavorite = nil
