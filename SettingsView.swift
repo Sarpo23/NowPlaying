@@ -209,6 +209,14 @@ struct SettingsView: View {
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
                 Spacer()
+                // Latin Grammy edition: made as a gift for Vibarco.
+                HStack(spacing: 4) {
+                    Image(systemName: "trophy.fill")
+                    Text("Edición especial para Vibarco")
+                }
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(LinearGradient(colors: [WidgetFaceModel.goldLight, WidgetFaceModel.goldDeep],
+                                                startPoint: .top, endPoint: .bottom))
             }
             .padding(.horizontal, 20)
             .padding(.vertical, 10)
