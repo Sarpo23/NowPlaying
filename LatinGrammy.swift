@@ -61,9 +61,18 @@ enum LatinGrammy {
 
     /// "Escrita por Vibarco" when he wrote the song (or sings it), for the card; nil otherwise.
     static func vibarcoCredit(artist: String, composer: String) -> String? {
-        let wrote = credits(composer).contains { vibarco.contains($0) }
-        let sings = credits(artist).contains { vibarco.contains($0) }
+        let wrote = credits(composer).contains(where: isVibarco)
+        let sings = credits(artist).contains(where: isVibarco)
         return wrote || sings ? "Escrita por Vibarco" : nil
+    }
+
+    /// His name comes in many forms ("Vicente Barco", "Vicente Jimenez Gomez",
+    /// "Vicente Jimenez Gomez Del Barco" on Santorini…), so besides the known ones any credit
+    /// named Vicente with Barco or Jiménez in it counts.
+    private static func isVibarco(_ name: String) -> Bool {
+        if vibarco.contains(name) { return true }
+        let words = Set(name.split(separator: " ").map(String.init))
+        return words.contains("vicente") && (words.contains("barco") || words.contains("jimenez"))
     }
 
     /// Whether a song goes gold: Vibarco wrote or sings it, or its main artist won a Latin Grammy.
