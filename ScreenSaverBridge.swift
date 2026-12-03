@@ -2,7 +2,7 @@ import AppKit
 import ImageIO
 import os.log
 
-private let saverLog = Logger(subsystem: "samuel.NowPlaying", category: "screensaver")
+private nonisolated let saverLog = Logger(subsystem: "samuel.NowPlaying", category: "screensaver")
 
 /// Hands the current track to the NowPlaying screen saver (see NowPlayingSaver/). Screen savers
 /// run inside macOS's sandboxed host, which can read files but can't run AppleScript, and
@@ -22,7 +22,7 @@ final class ScreenSaverBridge {
     /// One cover per album the user has actually played (Apple Music or Spotify), newest kept.
     /// Mirrored into `historyFolder` when the wall is set to "songs I've played".
     nonisolated static let playedFolder = folder.appendingPathComponent("played", isDirectory: true)
-    private static let maxPlayedCovers = 200
+    private nonisolated static let maxPlayedCovers = 200
 
     /// Where the wall's covers come from, chosen in Settings.
     enum WallSource: String { case playlist, played }
@@ -71,27 +71,36 @@ final class ScreenSaverBridge {
         return session?["CGSSessionScreenIsLocked"] as? Bool ?? false
     }()
     private var isSaverRunning = false
-    /// While the saver runs and music plays, the position is published again every few
-    /// seconds: a restart with the keyboard's previous key posts no event, and the saver's bar
-    /// kept going from the old spot.
+    private var screensAsleep = false
+    private var lockHidesCard: Bool { isLocked && Self.lockScreenPlayerEnabled }
+    /// True only while the saver's own card is visible on an awake display (once locked with
+    /// the lock-screen player on, the app's panel replaces the saver's card).
+    private var saverNeedsLiveProgress: Bool { isSaverRunning && !screensAsleep && !lockHidesCard }
+    /// While the saver shows its own card and music plays, the position is published again
+    /// every few seconds: a restart with the keyboard's previous key posts no event, and the
+    /// saver's bar kept going from the old spot.
     private var saverResync: Timer?
     private static let saverResyncInterval: TimeInterval = 3
 
-    private func startSaverResync() {
-        saverResync?.invalidate()
-        let timer = Timer.scheduledTimer(withTimeInterval: Self.saverResyncInterval, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated {
-                guard let self, self.isSaverRunning, self.poller.current?.isPlaying == true else { return }
-                self.publish()
+    private func updateSaverResync() {
+        let shouldRun = saverNeedsLiveProgress && poller.activeTrack?.isPlaying == true
+        if shouldRun {
+            guard saverResync == nil else { return }
+            let timer = Timer.scheduledTimer(withTimeInterval: Self.saverResyncInterval, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self, self.saverNeedsLiveProgress, self.poller.activeTrack?.isPlaying == true else {
+                        self?.updateSaverResync()
+                        return
+                    }
+                    self.publish()
+                }
             }
+            timer.tolerance = 0.5
+            saverResync = timer
+        } else {
+            saverResync?.invalidate()
+            saverResync = nil
         }
-        timer.tolerance = 0.5
-        saverResync = timer
-    }
-
-    private func stopSaverResync() {
-        saverResync?.invalidate()
-        saverResync = nil
     }
     private var coverStamp: Date?
     private var coverName: String?
@@ -108,8 +117,11 @@ final class ScreenSaverBridge {
         poller.onUpdate { [weak self] _ in self?.publish() }
         // The saver's bar too: republish with a fresh position when the song jumps.
         poller.onPlayerEvent { [weak self] in
-            guard let self, self.isSaverRunning || self.isLocked else { return }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in self?.publish() }
+            guard let self, self.saverNeedsLiveProgress else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+                guard let self, self.saverNeedsLiveProgress else { return }
+                self.publish()
+            }
         }
         // Positions go stale between track changes, so refresh as the saver comes up; and the
         // saver needs to know when the Mac locks (see `isLocked`).
@@ -117,6 +129,7 @@ final class ScreenSaverBridge {
             "com.apple.screensaver.didstart",
             "com.apple.screensaver.willstop",
             "com.apple.screensaver.didstop",
+            "samuel.NowPlaying.saverDidStop",
             "com.apple.screenIsLocked",
             "com.apple.screenIsUnlocked",
         ]
@@ -127,22 +140,45 @@ final class ScreenSaverBridge {
                 MainActor.assumeIsolated {
                     guard let self else { return }
                     switch note.name.rawValue {
-                    case "com.apple.screensaver.didstart": self.isSaverRunning = true; self.startSaverResync()
-                    case "com.apple.screensaver.willstop", "com.apple.screensaver.didstop": self.isSaverRunning = false; self.stopSaverResync()
-                    case "com.apple.screenIsLocked": self.isLocked = true
-                    case "com.apple.screenIsUnlocked": self.isLocked = false
+                    case "com.apple.screensaver.didstart":
+                        self.isSaverRunning = true
+                    case "com.apple.screensaver.willstop", "com.apple.screensaver.didstop", "samuel.NowPlaying.saverDidStop":
+                        self.isSaverRunning = false
+                    case "com.apple.screenIsLocked":
+                        self.isLocked = true
+                    case "com.apple.screenIsUnlocked":
+                        self.isLocked = false
+                        self.isSaverRunning = false
                     default: break
                     }
+                    self.updateSaverResync()
                     self.publish()
                 }
+            }
+        }
+        let ws = NSWorkspace.shared.notificationCenter
+        ws.addObserver(forName: NSWorkspace.screensDidSleepNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.screensAsleep = true
+                self.updateSaverResync()
+            }
+        }
+        ws.addObserver(forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.screensAsleep = false
+                if self.isLocked { self.isSaverRunning = false }
+                self.updateSaverResync()
+                self.publish()
             }
         }
         publish()
         syncWallCovers()
         wallSyncTimer = Timer.scheduledTimer(withTimeInterval: Self.wallSyncInterval, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
-                guard Self.wallSource == .playlist else { return }
-                self?.syncWallCovers()
+                guard let self, !self.screensAsleep, Self.wallSource == .playlist else { return }
+                self.syncWallCovers()
             }
         }
         wallSyncTimer?.tolerance = 120
@@ -153,7 +189,10 @@ final class ScreenSaverBridge {
             }
         }
         NotificationCenter.default.addObserver(forName: Self.saverSettingsDidChange, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.publish() }
+            MainActor.assumeIsolated {
+                self?.updateSaverResync()
+                self?.publish()
+            }
         }
     }
 
@@ -220,9 +259,10 @@ final class ScreenSaverBridge {
     private func publish() {
         generation += 1
         let gen = generation
-        let lockHidesCard = isLocked && Self.lockScreenPlayerEnabled
+        let lockHidesCard = self.lockHidesCard
         recordPlayedCover()
         idleTimer?.invalidate()
+        updateSaverResync()
         guard let info = poller.activeTrack else {
             write(["hasTrack": false, "locked": lockHidesCard])
             return
@@ -235,7 +275,7 @@ final class ScreenSaverBridge {
                 MainActor.assumeIsolated { self?.publish() }
             }
         }
-        let needsLiveProgress = isSaverRunning || isLocked
+        let needsLiveProgress = saverNeedsLiveProgress
         let coverCandidate = latestCoverSource()
         let prevStamp = coverStamp
         let prevCoverName = coverName
@@ -319,8 +359,8 @@ final class ScreenSaverBridge {
         lastPlayedCover = name
         let mirror = Self.wallSource == .played
         let syncBusy = isSyncingWall
-        let artData = try? Data(contentsOf: art)
         Task.detached(priority: .background) {
+            let artData = try? Data(contentsOf: art)
             let fm = FileManager.default
             let dest = Self.playedFolder.appendingPathComponent(name)
             let existed = fm.fileExists(atPath: dest.path)

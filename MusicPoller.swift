@@ -5,8 +5,8 @@ import WidgetKit
 import os
 import os.log
 
-private let artLog = Logger(subsystem: "samuel.NowPlaying", category: "artwork")
-private let playbackLog = Logger(subsystem: "samuel.NowPlaying", category: "playback")
+private nonisolated let artLog = Logger(subsystem: "samuel.NowPlaying", category: "artwork")
+private nonisolated let playbackLog = Logger(subsystem: "samuel.NowPlaying", category: "playback")
 
 nonisolated struct TrackKey: Equatable, Sendable {
     let title: String
@@ -94,6 +94,7 @@ class MusicPoller: NSObject {
         wantedArtTrack.withLock { $0 == nil || $0 == key }
     }
     private var catalogEmptyTrack: TrackKey?  // track for which iTunes returned 200 with no match
+    private var artStyleGeneration = 0
     private var artAttempts = 0
     private var nextArtAttempt = Date.distantPast
     private var isFetchingArt = false
@@ -184,7 +185,9 @@ class MusicPoller: NSObject {
         }
         NotificationCenter.default.addObserver(forName: Self.coverStyleDidChange, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
-                guard let self, let current = self.current else { return }
+                guard let self else { return }
+                self.artStyleGeneration += 1
+                guard let current = self.current else { return }
                 // Fetch the current song's cover again, the other way.
                 self.lastArtTrack = nil
                 self.artChaseTrack = nil
@@ -594,13 +597,16 @@ class MusicPoller: NSObject {
         let localRetries = attempt == 1 ? Self.localArtworkRetries : 1
         let installedAlbum = lastArtAlbum
         let shouldPlaceFallback = attempt == Self.placeholderAfterAttempts
-        Task {
+        let styleGen = artStyleGeneration
+        Task { [weak self] in
             let (result, catalogWasEmpty, fromLibrary) = await Task.detached(priority: .userInitiated) {
                 await MusicPoller.acquireArtwork(info, to: url, useCatalog: useCatalog,
                                                  localRetries: localRetries, installedAlbum: installedAlbum)
             }.value
+            guard let self else { return }
             var placedPlaceholder: ArtworkResult?
-            if result == .failed, shouldPlaceFallback, info.key == self.artChaseTrack {
+            if result == .failed, shouldPlaceFallback,
+               info.key == self.artChaseTrack, styleGen == self.artStyleGeneration {
                 placedPlaceholder = await Task.detached(priority: .userInitiated) {
                     MusicPoller.installPlaceholder(to: url)
                 }.value
@@ -610,9 +616,13 @@ class MusicPoller: NSObject {
                 self.lastArtURL = nil
             }
             self.isFetchingArt = false
-            guard info.key == self.artChaseTrack else {
-                // Another track started while this fetch was in flight — chase it immediately
-                // instead of waiting up to 60 s for the safety timer.
+            guard info.key == self.artChaseTrack, styleGen == self.artStyleGeneration else {
+                // Another track started (or the cover style changed) while this fetch was in
+                // flight — chase immediately instead of waiting up to 60 s for the safety timer.
+                if styleGen != self.artStyleGeneration {
+                    self.lastArtTrack = nil
+                    self.artChaseTrack = nil
+                }
                 if let current = self.current { self.chaseArtwork(for: current) }
                 return
             }
@@ -683,11 +693,20 @@ class MusicPoller: NSObject {
     /// widget isn't held back by the service's delay after a song change.
     private func refineFromNowPlaying(_ info: TrackInfo, at url: URL) {
         let installedAlbum = info.album
+        let styleGen = artStyleGeneration
         Task {
             let result = await Task.detached(priority: .utility) {
                 await MusicPoller.nowPlayingCover(for: info, to: url, asks: MusicPoller.nowPlayingAsks,
                                                   installedAlbum: installedAlbum)
             }.value
+            guard styleGen == self.artStyleGeneration, !Self.prefersAlbumCover else {
+                if result == .updated, let current = self.current {
+                    self.lastArtTrack = nil
+                    self.artChaseTrack = nil
+                    self.chaseArtwork(for: current)
+                }
+                return
+            }
             guard result == .updated, info.key == self.current?.key else { return }
             self.reloadWidget()
             self.updateHandlers.forEach { $0(self.current) }
@@ -726,7 +745,7 @@ class MusicPoller: NSObject {
     nonisolated static func selectAirPlayDevice(_ persistentID: String?) {
         guard isRunning(.music) else { return }
         // A list of one device: Music refuses a plain "every … whose" filter here.
-        let target = persistentID.map { "{first AirPlay device whose persistent ID is \"\($0)\"}" }
+        let target = persistentID.map { "{first AirPlay device whose persistent ID is \(appleScriptQuoted($0))}" }
             ?? "{first AirPlay device whose kind is computer}"
         _ = runAppleScript("tell application \"Music\" to set current AirPlay devices to \(target)")
     }
@@ -929,8 +948,20 @@ class MusicPoller: NSObject {
     /// Marks or unmarks the current Music track as a favourite.
     func setFavorite(_ favorite: Bool) {
         guard lastSource == .music, Self.isRunning(.music) else { return }
+        if var updated = current, updated.source == .music {
+            updated.isFavorite = favorite
+            current = updated
+            lastIsFavorite = favorite
+            Self.saveToGroup(updated)
+            reloadWidget()
+        }
         Task.detached(priority: .userInitiated) {
             _ = MusicPoller.runAppleScript("tell application \"Music\" to set favorited of current track to \(favorite)")
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                self.updateHandlers.forEach { $0(self.current) }
+                self.poll()
+            }
         }
     }
 

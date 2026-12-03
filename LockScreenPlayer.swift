@@ -5,7 +5,7 @@ import CryptoKit
 import SwiftUI
 import os.log
 
-private let lockLog = Logger(subsystem: "samuel.NowPlaying", category: "lockscreen")
+private nonisolated let lockLog = Logger(subsystem: "samuel.NowPlaying", category: "lockscreen")
 
 // MARK: - SkyLight bridge
 
@@ -117,13 +117,29 @@ final class LockScreenPlayer {
         UserDefaults(suiteName: MusicPoller.groupID)?.object(forKey: Self.enabledKey) as? Bool ?? true
     }
 
+    /// True when the lock-screen conditions allow the card to appear (modulo having an active
+    /// track), gating progress polling and GPU cover blurs so manual locks and sleeping displays
+    /// stay completely idle.
+    private var canShowCard: Bool {
+        isLocked && !screensAsleep && isEnabled && (lockInvolvedSaver || isPreview) && !plainLockScreenUntilUnlock
+            && (isPreview || skyLight != nil)
+    }
+
 
     func start() {
         poller.onUpdate { [weak self] info in self?.trackDidChange(info) }
         // A restart from elsewhere (keyboard, AirPods, Music) changes only the position.
         poller.onPlayerEvent { [weak self] in
-            guard let self, self.isLocked, !self.screensAsleep else { return }
+            guard let self, self.canShowCard else { return }
             self.refreshProgressSoon()
+        }
+        NotificationCenter.default.addObserver(forName: ScreenSaverBridge.saverSettingsDidChange,
+                                               object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.updateResyncTimer()
+                self.updateVisibility()
+            }
         }
 
         let dnc = DistributedNotificationCenter.default()
@@ -208,14 +224,14 @@ final class LockScreenPlayer {
         resyncTimer = nil
         idleTimer?.invalidate()
         idleTimer = nil
-        guard isLocked && !screensAsleep else { return }
+        guard canShowCard else { return }
         if poller.activeTrack != nil { refreshProgress() }
         if model.isPlaying {
             resyncTimer = Timer.scheduledTimer(withTimeInterval: Self.resyncInterval, repeats: true) { [weak self] _ in
                 MainActor.assumeIsolated {
-                    self?.refreshProgress()
-                    // Picks up a pause turning idle (see MusicPoller.idleAfter) while locked.
-                    self?.updateVisibility()
+                    guard let self else { return }
+                    self.refreshProgress()
+                    if self.poller.activeTrack == nil { self.updateVisibility() }
                 }
             }
             resyncTimer?.tolerance = 2
@@ -238,13 +254,14 @@ final class LockScreenPlayer {
             if poller.activeTrack != nil { poller.claimMediaKeys() }
             if isLocked && !lockInvolvedSaver {
                 lockInvolvedSaver = true
+                updateResyncTimer()
                 updateVisibility()
             }
         }
         saverWatchTimer?.invalidate()
         saverWatchTimer = nil
         saverStartedAt = running ? Date() : nil
-        if running { watchForSaverDismissal() }
+        if running, !screensAsleep { watchForSaverDismissal() }
         if running { setShowsOutputs(false) }   // the list goes with the buttons
         guard running != model.hidesControls else { return }
         lockLog.notice("saver running \(running, privacy: .public) -> controls \(running ? "hidden" : "shown", privacy: .public)")
@@ -290,14 +307,16 @@ final class LockScreenPlayer {
             model.duration = 0
             model.positionDate = Date()
         }
-        // Only decode artwork & compute GPU glow while actually locked and awake.
-        if isLocked && !screensAsleep {
+        // Only decode artwork & compute GPU glow while the card can actually be shown.
+        if canShowCard {
             loadArtworkIfChanged()
             if playStateChanged || trackChanged || (model.isPlaying != (resyncTimer != nil)) {
                 updateResyncTimer()
             } else {
                 refreshProgress()
             }
+        } else {
+            updateResyncTimer()
         }
         updateVisibility()
     }
@@ -332,7 +351,7 @@ final class LockScreenPlayer {
     private func refreshProgressSoon() {
         for delay in [0.35, 1.2] {
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
-                guard let self, self.isLocked else { return }
+                guard let self, self.canShowCard else { return }
                 self.refreshProgress()
             }
         }
@@ -468,11 +487,8 @@ final class LockScreenPlayer {
     /// - shown only while the displays are awake.
     /// Called on every relevant change (lock, saver, track, displays), so it must stay cheap.
     private func updateVisibility() {
-        let active = isLocked && isEnabled && (lockInvolvedSaver || isPreview) && !plainLockScreenUntilUnlock
-            && poller.activeTrack != nil
-            && (isPreview || skyLight != nil)
-        let shouldShow = active && !screensAsleep
-        lockLog.notice("visibility: locked \(self.isLocked, privacy: .public) asleep \(self.screensAsleep, privacy: .public) enabled \(self.isEnabled, privacy: .public) track \(self.poller.activeTrack != nil, privacy: .public) skylight \(self.skyLight != nil, privacy: .public) -> show \(shouldShow, privacy: .public)")
+        let shouldShow = canShowCard && poller.activeTrack != nil
+        lockLog.notice("visibility: locked \(self.isLocked, privacy: .public) asleep \(self.screensAsleep, privacy: .public) enabled \(self.isEnabled, privacy: .public) track \(self.poller.activeTrack != nil, privacy: .public) -> show \(shouldShow, privacy: .public)")
         shouldShow ? show() : hide()
 
         // The cover-as-wallpaper option is gone (the user hated it, 28 Nov): the desktop picture
