@@ -832,6 +832,23 @@ class MusicPoller: NSObject {
         return .unavailable
     }
 
+    /// The name of what's playing from ("From …" in Playing Next): Music's current playlist.
+    /// Nil for Spotify, which doesn't say.
+    nonisolated static func upNextSourceName(from source: Source) -> String? {
+        guard source == .music, isRunning(.music),
+              let out = runAppleScript("tell application \"Music\" to try\nreturn name of current playlist\nend try"),
+              !out.isEmpty else { return nil }
+        let name = out.trimmingCharacters(in: .whitespacesAndNewlines)
+        return name.isEmpty ? nil : name
+    }
+
+    /// Turns the player's shuffle on or off.
+    nonisolated static func setShuffle(_ on: Bool, for source: Source) {
+        guard isRunning(source) else { return }
+        let property = source == .music ? "shuffle enabled" : "shuffling"
+        _ = runAppleScript("tell application \"\(source.rawValue)\" to set \(property) to \(on)")
+    }
+
     private nonisolated static func isShuffling(_ source: Source) -> Bool {
         let property = source == .music ? "shuffle enabled" : "shuffling"
         let out = runAppleScript("tell application \"\(source.rawValue)\" to return (\(property) as text)")
@@ -1421,8 +1438,10 @@ class MusicPoller: NSObject {
             let offset = (dict["offset"] as? Int) ?? (index + 1)
             let artist = dict["artist"] as? String ?? ""
             let duration = (dict["duration"] as? Double) ?? 0
+            let artwork = (dict["artwork"] as? String).flatMap { $0.isEmpty ? nil : Data(base64Encoded: $0) }
             return UpcomingTrack(id: "mr:\(rawID):\(offset)", contentItemID: itemID, playlistIndex: nil,
-                                 offset: offset, title: title, artist: artist, duration: max(duration, 0))
+                                 offset: offset, title: title, artist: artist, duration: max(duration, 0),
+                                 artwork: artwork)
         }
     }
 

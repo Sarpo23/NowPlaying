@@ -42,6 +42,10 @@ static BOOL ownsNowPlaying(void *lib) {
 - (void)setLocation:(long)loc;
 - (void)setLength:(long)len;
 - (void)setIncludeMetadata:(BOOL)flag;
+- (void)setArtworkWidth:(double)w;
+- (void)setArtworkHeight:(double)h;
+- (id)artwork;
+- (NSData *)imageData;
 - (void)performRequestWithCompletion:(void (^)(id response, NSError *err))comp;
 - (void)sendCommand:(unsigned int)cmd options:(NSDictionary *)opts completion:(void (^)(id result))comp;
 - (unsigned int)sendError;
@@ -72,6 +76,11 @@ static NSDictionary *fetchQueue(void) {
     [pqReq setLocation:0];
     [pqReq setLength:8];
     [pqReq setIncludeMetadata:YES];
+    // Small covers for the list's thumbnails (120 px JPEGs, ~10 KB each).
+    if ([pqReq respondsToSelector:@selector(setArtworkWidth:)]) {
+        [pqReq setArtworkWidth:120];
+        [pqReq setArtworkHeight:120];
+    }
     [cfg setRequestPlaybackQueue:YES];
     [cfg setPlaybackQueueRequest:pqReq];
     [cfg setSingleShot:YES];
@@ -96,7 +105,12 @@ static NSDictionary *fetchQueue(void) {
                 NSString *artist = meta && [meta respondsToSelector:@selector(trackArtistName)] ? [meta trackArtistName] : nil;
                 NSString *album = meta && [meta respondsToSelector:@selector(albumName)] ? [meta albumName] : nil;
                 double dur = meta && [meta respondsToSelector:@selector(duration)] ? [meta duration] : 0;
+                id art = [item respondsToSelector:@selector(artwork)] ? [item artwork] : nil;
+                NSData *img = art && [art respondsToSelector:@selector(imageData)] ? [art imageData] : nil;
+                NSString *thumb = [img isKindOfClass:NSData.class] && img.length > 0 && img.length < 200000
+                    ? [img base64EncodedStringWithOptions:0] : @"";
                 [queue addObject:@{
+                    @"artwork": thumb,
                     @"id": ident ?: @"",
                     @"offset": @(step),
                     @"title": title,

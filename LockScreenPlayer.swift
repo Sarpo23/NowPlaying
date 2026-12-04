@@ -509,6 +509,8 @@ final class LockScreenPlayer {
             updateResyncTimer()
             poller.playUpcoming(item)
             refreshProgressSoon()
+        case .setShuffle(let on):
+            setShuffle(on)
         }
     }
 
@@ -540,6 +542,26 @@ final class LockScreenPlayer {
         }
     }
 
+    /// Sets shuffle in the player, then reads Up Next again. Turning it on shows the shuffle
+    /// sign at once; turning it off shows the spinner until the real order is known.
+    private func setShuffle(_ on: Bool) {
+        let source = model.source
+        upNextGeneration += 1
+        let gen = upNextGeneration
+        model.upNext = on ? .shuffle : .loading
+        Task {
+            let (state, from) = await Task.detached(priority: .userInitiated) {
+                MusicPoller.setShuffle(on, for: source)
+                // The player's queue takes a moment to reorder.
+                Thread.sleep(forTimeInterval: 0.35)
+                return (MusicPoller.fetchUpNext(from: source), MusicPoller.upNextSourceName(from: source))
+            }.value
+            guard gen == self.upNextGeneration else { return }
+            self.model.upNext = state
+            self.model.upNextFrom = from
+        }
+    }
+
     private func refreshUpNext() {
         let source = model.source
         upNextGeneration += 1
@@ -547,11 +569,12 @@ final class LockScreenPlayer {
         // A list already up stays while it refreshes; anything else shows the spinner.
         if case .tracks(let t) = model.upNext, !t.isEmpty {} else { model.upNext = .loading }
         Task {
-            let state = await Task.detached(priority: .userInitiated) {
-                MusicPoller.fetchUpNext(from: source)
+            let (state, from) = await Task.detached(priority: .userInitiated) {
+                (MusicPoller.fetchUpNext(from: source), MusicPoller.upNextSourceName(from: source))
             }.value
             guard gen == self.upNextGeneration else { return }
             self.model.upNext = state
+            self.model.upNextFrom = from
         }
     }
 
