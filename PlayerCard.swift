@@ -87,6 +87,8 @@ final class LockScreenModel {
     /// The Up Next queue over the cover: open or not, and the upcoming songs.
     var showsUpNext = false
     var upNext: UpNextState = .loading
+    /// The playlist or album the queue comes from ("From …"), when the player says.
+    var upNextFrom: String?
 
     /// Playback position as of `positionDate`; the view extrapolates from there while playing,
     /// so the progress bar moves without asking the player every second.
@@ -310,6 +312,8 @@ enum LockScreenCommand: Equatable {
     case toggleUpNext
     /// Plays an upcoming song from the Up Next queue.
     case playUpcoming(UpcomingTrack)
+    /// Turns the player's shuffle on or off (from the Up Next sheet).
+    case setShuffle(Bool)
 }
 
 /// What the Up Next sheet can honestly say about what comes next.
@@ -333,6 +337,8 @@ struct UpcomingTrack: Identifiable, Equatable, Sendable {
     let title: String
     let artist: String
     let duration: Double
+    /// Small cover (JPEG), when the system's queue has one.
+    var artwork: Data? = nil
 }
 
 /// A place the sound can go, for the card's output list: one of the Mac's audio devices
@@ -459,9 +465,11 @@ struct LockScreenPlayerView: View {
             } else if model.showsUpNext {
                 UpNextList(
                     state: model.upNext,
+                    from: model.upNextFrom,
                     isGolden: model.isGolden,
                     backdrop: model.coverAssets?.blurredDeep,
                     play: { send(.playUpcoming($0)) },
+                    setShuffle: { send(.setShuffle($0)) },
                     close: { send(.toggleUpNext) }
                 )
                 .clipShape(shape)
@@ -1118,7 +1126,7 @@ private struct OutputList: View {
         ZStack {
             CoverOverlayBackdrop(backdrop: backdrop, onTapBackground: close)
             VStack(alignment: .leading, spacing: 10) {
-                CoverOverlayHeader(title: "AUDIO", close: close)
+                CoverOverlayHeader(title: "Audio", close: close)
                 ScrollView(.vertical, showsIndicators: false) {
                     VStack(spacing: 4) {
                         ForEach(outputs) { output in
@@ -1158,24 +1166,35 @@ private struct CoverOverlayBackdrop: View {
     }
 }
 
-private struct CoverOverlayHeader: View {
+private struct CoverOverlayHeader<Accessory: View>: View {
     let title: String
+    var subtitle: String? = nil
     let close: () -> Void
+    /// Optional button(s) left of the close button.
+    @ViewBuilder var accessory: () -> Accessory
     @State private var isHovered = false
 
     var body: some View {
-        HStack {
-            Text(title)
-                .font(.system(size: 11, weight: .semibold))
-                .tracking(1.4)
-                .foregroundStyle(.white.opacity(0.62))
-            Spacer()
+        HStack(alignment: .center, spacing: 8) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title)
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(.white)
+                if let subtitle {
+                    Text(subtitle)
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(.white.opacity(0.55))
+                        .lineLimit(1)
+                }
+            }
+            Spacer(minLength: 8)
+            accessory()
             Button(action: close) {
                 Image(systemName: "xmark")
-                    .font(.system(size: 10, weight: .bold))
-                    .foregroundStyle(.white.opacity(isHovered ? 0.9 : 0.6))
-                    .frame(width: 24, height: 24)
-                    .background(Circle().fill(.white.opacity(isHovered ? 0.2 : 0.1)))
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(.white.opacity(isHovered ? 0.85 : 0.6))
+                    .frame(width: 28, height: 28)
+                    .background(Circle().fill(.white.opacity(isHovered ? 0.18 : 0.1)))
                     .contentShape(Circle())
             }
             .buttonStyle(.plain)
@@ -1183,8 +1202,40 @@ private struct CoverOverlayHeader: View {
                 withAnimation(.easeOut(duration: 0.12)) { isHovered = hovering }
             }
         }
-        .padding(.leading, 10)
-        .padding(.trailing, 4)
+        .padding(.leading, 8)
+    }
+}
+
+extension CoverOverlayHeader where Accessory == EmptyView {
+    init(title: String, close: @escaping () -> Void) {
+        self.init(title: title, close: close) { EmptyView() }
+    }
+}
+
+/// The Playing Next corner shuffle switch, in Apple Music's style: a rounded tile that turns
+/// solid while shuffle is on.
+private struct ShuffleToggle: View {
+    let isOn: Bool
+    let tint: Color
+    let toggle: () -> Void
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: toggle) {
+            Image(systemName: "shuffle")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(isOn ? Color.black.opacity(0.8) : .white.opacity(isHovered ? 0.95 : 0.75))
+                .frame(width: 44, height: 28)
+                .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(isOn ? AnyShapeStyle(tint.opacity(isHovered ? 1 : 0.92))
+                               : AnyShapeStyle(.white.opacity(isHovered ? 0.18 : 0.1))))
+                .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering in
+            withAnimation(.easeOut(duration: 0.12)) { isHovered = hovering }
+        }
+        .help(isOn ? "Turn shuffle off" : "Shuffle")
     }
 }
 
@@ -1374,22 +1425,32 @@ private final class VolumeSliderNSView: NSView {
 /// clicked on the Lock Screen. Clicking a song jumps straight to it.
 private struct UpNextList: View {
     let state: UpNextState
+    let from: String?
     let isGolden: Bool
     let backdrop: CGImage?
     let play: (UpcomingTrack) -> Void
+    let setShuffle: (Bool) -> Void
     let close: () -> Void
+
+    private var accent: Color { isGolden ? Color(red: 1.0, green: 0.84, blue: 0.45) : .white }
 
     var body: some View {
         ZStack {
             CoverOverlayBackdrop(backdrop: backdrop, onTapBackground: close)
-            VStack(alignment: .leading, spacing: 10) {
-                CoverOverlayHeader(title: "UP NEXT", close: close)
+            VStack(alignment: .leading, spacing: 14) {
+                CoverOverlayHeader(title: "Playing Next",
+                                   subtitle: state == .shuffle ? nil : from.map { "From \($0)" },
+                                   close: close) {
+                    if state != .loading {
+                        ShuffleToggle(isOn: state == .shuffle, tint: accent) { setShuffle(state != .shuffle) }
+                    }
+                }
                 switch state {
                 case .tracks(let tracks) where !tracks.isEmpty:
                     ScrollView(.vertical, showsIndicators: false) {
-                        VStack(spacing: 4) {
+                        VStack(spacing: 0) {
                             ForEach(Array(tracks.enumerated()), id: \.element.id) { index, track in
-                                UpNextRow(index: index + 1, track: track, isGolden: isGolden) {
+                                UpNextRow(track: track, showsSeparator: index < tracks.count - 1) {
                                     play(track)
                                 }
                             }
@@ -1398,27 +1459,16 @@ private struct UpNextList: View {
                 case .loading:
                     centered { ProgressView().controlSize(.small) }
                 case .shuffle:
-                    centered {
-                        VStack(spacing: 8) {
-                            Image(systemName: "shuffle")
-                                .font(.system(size: 34, weight: .regular))
-                                .foregroundStyle(isGolden
-                                    ? Color(red: 1.0, green: 0.84, blue: 0.45).opacity(0.85)
-                                    : .white.opacity(0.75))
-                            Text("Shuffle")
-                                .font(.system(size: 13, weight: .medium))
-                                .foregroundStyle(.white.opacity(0.5))
-                        }
-                    }
+                    ShuffleOnNotice()
                 case .tracks:
-                    message("music.note.list", "Nothing queued next")
+                    message("music.note.list", "Nothing Queued", "Songs you add will appear here.")
                 case .unavailable:
-                    message("questionmark", "Up Next isn't available")
+                    message("music.note.list", "Not Available", "This player doesn't share what's next.")
                 }
             }
-            .padding(.top, 22)
-            .padding(.bottom, 18)
-            .padding(.horizontal, 18)
+            .padding(.top, 20)
+            .padding(.bottom, 14)
+            .padding(.horizontal, 16)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
         .environment(\.colorScheme, .dark)
@@ -1435,70 +1485,89 @@ private extension UpNextList {
         .allowsHitTesting(false)
     }
 
-    func message(_ symbol: String, _ text: String) -> some View {
+    func message(_ symbol: String, _ title: String, _ detail: String) -> some View {
         centered {
             VStack(spacing: 6) {
                 Image(systemName: symbol)
-                    .font(.system(size: 22, weight: .regular))
-                    .foregroundStyle(.white.opacity(0.32))
-                Text(text)
-                    .font(.system(size: 13, weight: .medium))
+                    .font(.system(size: 26, weight: .regular))
+                    .foregroundStyle(.white.opacity(0.35))
+                    .padding(.bottom, 4)
+                Text(title)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.85))
+                Text(detail)
+                    .font(.system(size: 12.5))
                     .foregroundStyle(.white.opacity(0.5))
+                    .multilineTextAlignment(.center)
             }
         }
     }
 }
 
+/// Shown in place of the list while shuffle is on: the order isn't known ahead. Just a sign —
+/// the corner switch is what turns shuffle off.
+private struct ShuffleOnNotice: View {
+    private static let gold = Color(red: 1.0, green: 0.84, blue: 0.45)
+
+    var body: some View {
+        VStack(spacing: 14) {
+            Spacer()
+            Image(systemName: "shuffle")
+                .font(.system(size: 54, weight: .medium))
+                .foregroundStyle(Self.gold)
+                .shadow(color: Self.gold.opacity(0.35), radius: 14)
+            Text("Shuffle Is On")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.85))
+            Spacer()
+        }
+        .frame(maxWidth: .infinity)
+        .allowsHitTesting(false)
+    }
+}
+
+/// One song in the list, as in Apple Music's Playing Next: small cover, title and artist,
+/// hairline separators. Hovering dims the cover under a play sign.
 private struct UpNextRow: View {
-    let index: Int
     let track: UpcomingTrack
-    let isGolden: Bool
+    let showsSeparator: Bool
     let action: () -> Void
     @State private var isHovered = false
+
+    private static let thumb: CGFloat = 42
 
     var body: some View {
         Button(action: action) {
             HStack(spacing: 12) {
-                ZStack {
-                    if isHovered {
-                        Image(systemName: "play.fill")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(isGolden
-                                ? Color(red: 1.0, green: 0.84, blue: 0.45)
-                                : .white)
-                    } else {
-                        Text("\(index)")
-                            .font(.system(size: 12, weight: .semibold, design: .rounded))
-                            .monospacedDigit()
-                            .foregroundStyle(.white.opacity(0.4))
-                    }
-                }
-                .frame(width: 26, height: 26)
-
+                cover
                 VStack(alignment: .leading, spacing: 2) {
                     Text(track.title)
-                        .font(.system(size: 14.5, weight: .medium))
+                        .font(.system(size: 14))
                         .foregroundStyle(.white)
                         .lineLimit(1)
                     if !track.artist.isEmpty {
                         Text(track.artist)
-                            .font(.system(size: 12))
-                            .foregroundStyle(.white.opacity(0.58))
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(.white.opacity(0.55))
                             .lineLimit(1)
                     }
                 }
-                Spacer(minLength: 4)
-                if track.duration > 0 {
-                    Text(Self.format(track.duration))
-                        .font(.system(size: 11, weight: .medium, design: .rounded))
-                        .monospacedDigit()
-                        .foregroundStyle(.white.opacity(0.42))
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 8)
+            .frame(height: 58)
+            .background(RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(.white.opacity(isHovered ? 0.08 : 0)))
+            .overlay(alignment: .bottom) {
+                if showsSeparator {
+                    Rectangle()
+                        .fill(.white.opacity(0.12))
+                        .frame(height: 0.5)
+                        .padding(.leading, 8 + Self.thumb + 12)
+                        .padding(.trailing, 8)
+                        .opacity(isHovered ? 0 : 1)
                 }
             }
-            .padding(.horizontal, 10)
-            .frame(height: 50)
-            .background(RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(.white.opacity(isHovered ? 0.11 : 0)))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -1507,11 +1576,31 @@ private struct UpNextRow: View {
         }
     }
 
-    private static func format(_ seconds: Double) -> String {
-        let s = max(Int(seconds.rounded()), 0)
-        return s >= 3600
-            ? String(format: "%d:%02d:%02d", s / 3600, s / 60 % 60, s % 60)
-            : String(format: "%d:%02d", s / 60, s % 60)
+    private var cover: some View {
+        let shape = RoundedRectangle(cornerRadius: 5, style: .continuous)
+        return ZStack {
+            if let data = track.artwork, let image = NSImage(data: data) {
+                Image(nsImage: image)
+                    .resizable()
+                    .interpolation(.high)
+                    .aspectRatio(contentMode: .fill)
+            } else {
+                // Apple's placeholder: a quiet tile with a note.
+                Rectangle().fill(.white.opacity(0.1))
+                Image(systemName: "music.note")
+                    .font(.system(size: 16, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.4))
+            }
+            if isHovered {
+                Color.black.opacity(0.4)
+                Image(systemName: "play.fill")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(.white)
+            }
+        }
+        .frame(width: Self.thumb, height: Self.thumb)
+        .clipShape(shape)
+        .overlay { shape.strokeBorder(.white.opacity(0.1), lineWidth: 0.5) }
     }
 }
 
