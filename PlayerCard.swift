@@ -74,6 +74,11 @@ final class LockScreenModel {
     /// it opens — the saver never shows it).
     var showsOutputs = false
     var outputs: [AudioOutputChoice] = []
+    /// Current volume (0…1) shown in the audio sheet's slider.
+    var volume: Double = 0.5
+    /// The Up Next queue over the cover: open or not, and the upcoming songs.
+    var showsUpNext = false
+    var upNext: UpNextState = .loading
 
     /// Playback position as of `positionDate`; the view extrapolates from there while playing,
     /// so the progress bar moves without asking the player every second.
@@ -277,10 +282,41 @@ enum CoverGlow {
 
 enum LockScreenCommand: Equatable {
     case playPause, next, previous, favorite
+    /// Jumps to this position (seconds) in the current song.
+    case seek(Double)
     /// Opens or closes the list of sound outputs (the icon at the end of the controls).
     case toggleOutputs
     /// Sends the sound to this output (an `AudioOutputChoice.id`).
     case selectOutput(String)
+    /// Sets the active output's volume (0…1).
+    case setVolume(Double)
+    /// Opens or closes the Up Next queue over the cover.
+    case toggleUpNext
+    /// Plays an upcoming song from the Up Next queue.
+    case playUpcoming(UpcomingTrack)
+}
+
+/// What the Up Next sheet can honestly say about what comes next.
+enum UpNextState: Equatable, Sendable {
+    /// Still asking the player.
+    case loading
+    /// The songs that really come next. Empty only when the player says nothing follows.
+    case tracks([UpcomingTrack])
+    /// Shuffle is on: the order isn't known ahead, so no list is shown.
+    case shuffle
+    /// The player wouldn't say (or another app holds the system's Now Playing).
+    case unavailable
+}
+
+/// One song queued after the current one, for the cover's Up Next sheet.
+struct UpcomingTrack: Identifiable, Equatable, Sendable {
+    let id: String
+    let contentItemID: String?
+    let playlistIndex: Int?
+    let offset: Int
+    let title: String
+    let artist: String
+    let duration: Double
 }
 
 /// A place the sound can go, for the card's output list: one of the Mac's audio devices
@@ -335,24 +371,28 @@ struct LockScreenPlayerView: View {
     let send: (LockScreenCommand) -> Void
 
     private var controlsVisible: Bool { showsControls && !model.hidesControls }
+    private var hasOverlay: Bool { model.showsOutputs || model.showsUpNext }
 
     var body: some View {
         VStack(spacing: Self.spacing) {
             artwork
             controlBar
-                // With the output list open, a click on the bar (or anywhere else in the card
-                // but the list) just closes it: it falls through to the catcher below.
-                .allowsHitTesting(!model.showsOutputs)
+                // With an overlay open on the cover, a click on the bar (or anywhere else in
+                // the card outside the sheet) just closes it: it falls through to the catcher.
+                .allowsHitTesting(!hasOverlay)
         }
         .background {
-            if model.showsOutputs {
+            if hasOverlay {
                 // Not fully clear: macOS lets clicks through pixels it considers transparent,
                 // and at 0.1 % some clicks went to the lock screen instead. ~1 % still reads as
                 // nothing to the eye.
                 Color.black.opacity(0.012)
                     .frame(width: Self.windowSize.width, height: Self.windowSize.height)
                     .contentShape(Rectangle())
-                    .onTapGesture { send(.toggleOutputs) }
+                    .onTapGesture {
+                        if model.showsOutputs { send(.toggleOutputs) }
+                        else if model.showsUpNext { send(.toggleUpNext) }
+                    }
             }
         }
         // Keeps the cover at exactly the lock screen's spot when the bar is shorter.
@@ -378,19 +418,42 @@ struct LockScreenPlayerView: View {
         }
         .frame(width: Self.artworkSize, height: Self.artworkSize)
         .clipShape(shape)
+        .contentShape(shape)
+        .onTapGesture {
+            if controlsVisible && !hasOverlay { send(.toggleUpNext) }
+        }
         .overlay {
             shape.strokeBorder(.white.opacity(0.14), lineWidth: 0.5)
+                .allowsHitTesting(false)
         }
-        // The output list sits on the cover: a real menu would open on a window level that
-        // the lock screen covers, so it's drawn inside the card instead.
+        // Overlays (Audio outputs + volume, or Up Next) sit on the blurred cover: a real menu
+        // would open on a window level that the lock screen covers.
         .overlay {
             if model.showsOutputs {
-                OutputList(outputs: model.outputs, backdrop: model.coverAssets?.blurredDeep) { send(.selectOutput($0)) }
-                    .clipShape(shape)
-                    .transition(.opacity)
+                OutputList(
+                    outputs: model.outputs,
+                    volume: model.volume,
+                    backdrop: model.coverAssets?.blurredDeep,
+                    select: { send(.selectOutput($0)) },
+                    setVolume: { send(.setVolume($0)) },
+                    close: { send(.toggleOutputs) }
+                )
+                .clipShape(shape)
+                .transition(.opacity)
+            } else if model.showsUpNext {
+                UpNextList(
+                    state: model.upNext,
+                    isGolden: model.isGolden,
+                    backdrop: model.coverAssets?.blurredDeep,
+                    play: { send(.playUpcoming($0)) },
+                    close: { send(.toggleUpNext) }
+                )
+                .clipShape(shape)
+                .transition(.opacity)
             }
         }
-        .animation(.easeOut(duration: 0.2), value: model.showsOutputs)
+        .animation(.easeOut(duration: 0.22), value: model.showsOutputs)
+        .animation(.easeOut(duration: 0.22), value: model.showsUpNext)
         // Shadows sit on a static opaque shape behind the cover so Core Animation never
         // re-rasterises the shadow alpha mask during cover transitions.
         .background {
@@ -443,7 +506,7 @@ struct LockScreenPlayerView: View {
             .contentTransition(.opacity)
             .animation(.easeInOut(duration: 0.25), value: model.title)
 
-            ProgressRow(model: model)
+            ProgressRow(model: model, isInteractive: controlsVisible) { send(.seek($0)) }
 
             if controlsVisible {
                 HStack(spacing: 0) {
@@ -526,6 +589,10 @@ final class CoverTransitionView: NSView {
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    /// Display-only: let clicks pass straight to the hosting view so tapping the cover works
+    /// on the first click even while the Lock Screen owns keyboard focus.
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
     override func layout() {
         super.layout()
@@ -674,11 +741,15 @@ private struct DissolvingImage: NSViewRepresentable {
 
 private struct ProgressRow: View {
     let model: LockScreenModel
+    var isInteractive = false
+    var onSeek: (Double) -> Void = { _ in }
+    @State private var scrubPosition: Double?
 
     var body: some View {
+        let pausedTick = scrubPosition != nil || !model.isPlaying || !model.isShown
         HStack(spacing: 7) {
-            TimelineView(.animation(minimumInterval: 1, paused: !model.isPlaying || !model.isShown)) { context in
-                let elapsed = model.elapsed(at: context.date)
+            TimelineView(.animation(minimumInterval: 1, paused: pausedTick)) { context in
+                let elapsed = scrubPosition ?? model.elapsed(at: context.date)
                 Text(Self.format(elapsed))
                     .frame(width: 32, alignment: .leading)
             }
@@ -688,18 +759,24 @@ private struct ProgressRow: View {
                 positionDate: model.positionDate,
                 isPlaying: model.isPlaying,
                 isShown: model.isShown,
-                isGolden: model.isGolden
+                isGolden: model.isGolden,
+                isInteractive: isInteractive,
+                onScrub: { scrubPosition = $0 },
+                onSeek: onSeek
             )
+            // 12 pt tall to grab, but laid out as the old 3 pt bar so the card (and the saver's
+            // copy of it) keeps its exact size and spacing.
+            .frame(height: 12)
             .frame(height: 3)
-            TimelineView(.animation(minimumInterval: 1, paused: !model.isPlaying || !model.isShown)) { context in
-                let elapsed = model.elapsed(at: context.date)
+            TimelineView(.animation(minimumInterval: 1, paused: pausedTick)) { context in
+                let elapsed = scrubPosition ?? model.elapsed(at: context.date)
                 Text(model.duration > 0 ? "-" + Self.format(model.duration - elapsed) : "")
                     .frame(width: 36, alignment: .trailing)
             }
         }
         .font(.system(size: 10, weight: .semibold, design: .rounded))
         .monospacedDigit()
-        .foregroundStyle(.white.opacity(0.55))
+        .foregroundStyle(.white.opacity(scrubPosition != nil ? 0.85 : 0.55))
     }
 
     private static func format(_ seconds: Double) -> String {
@@ -712,6 +789,7 @@ private struct ProgressRow: View {
 
 /// Drives the progress fill with a single linear Core Animation transform so the bar glides
 /// uniformly instead of stepping once per second, without SwiftUI per-frame layout work.
+/// On the Lock Screen (`isInteractive`), clicking or dragging scrubs directly through the song.
 private struct SmoothProgressBar: NSViewRepresentable {
     let position: Double
     let duration: Double
@@ -719,10 +797,16 @@ private struct SmoothProgressBar: NSViewRepresentable {
     let isPlaying: Bool
     let isShown: Bool
     var isGolden = false
+    var isInteractive = false
+    var onScrub: (Double?) -> Void = { _ in }
+    var onSeek: (Double) -> Void = { _ in }
 
     func makeNSView(context: Context) -> SmoothProgressBarView { SmoothProgressBarView() }
 
     func updateNSView(_ view: SmoothProgressBarView, context: Context) {
+        view.onScrub = onScrub
+        view.onSeek = onSeek
+        view.setInteractive(isInteractive)
         view.update(position: position, duration: duration, positionDate: positionDate,
                     isPlaying: isPlaying, isShown: isShown)
         view.setGolden(isGolden)
@@ -731,6 +815,8 @@ private struct SmoothProgressBar: NSViewRepresentable {
 
 final class SmoothProgressBarView: NSView {
     private static let updatesPerSecond: Double = 6
+    private static let restingHeight: CGFloat = 3
+    private static let activeHeight: CGFloat = 5.5
 
     private let trackLayer = CALayer()
     private let fillLayer = CALayer()
@@ -740,8 +826,15 @@ final class SmoothProgressBarView: NSView {
     private var positionDate = Date()
     private var isPlaying = false
     private var isShown = false
+    private var isInteractive = false
+    private var isHovered = false
+    private var scrubPosition: Double?
     private var lastWidth: CGFloat = 0
+    private var tracking: NSTrackingArea?
     private nonisolated(unsafe) var ticker: Timer?
+
+    var onScrub: ((Double?) -> Void)?
+    var onSeek: ((Double) -> Void)?
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -759,22 +852,114 @@ final class SmoothProgressBarView: NSView {
         ticker?.invalidate()
     }
 
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { isInteractive && duration > 0 }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard isInteractive, duration > 0, let superview else { return nil }
+        let local = convert(point, from: superview)
+        return bounds.insetBy(dx: -2, dy: -5).contains(local) ? self : nil
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking { removeTrackingArea(tracking) }
+        guard isInteractive else {
+            tracking = nil
+            return
+        }
+        let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+                                  owner: self, userInfo: nil)
+        addTrackingArea(area)
+        tracking = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        guard isInteractive, duration > 0 else { return }
+        isHovered = true
+        layoutTrack(animated: true)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        isHovered = false
+        if scrubPosition == nil { layoutTrack(animated: true) }
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard isInteractive, duration > 0 else { return }
+        let target = targetSeconds(for: event)
+        scrubPosition = target
+        layoutTrack(animated: true)
+        placeFill()
+        onScrub?(target)
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard scrubPosition != nil, duration > 0 else { return }
+        let target = targetSeconds(for: event)
+        scrubPosition = target
+        placeFill()
+        onScrub?(target)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard scrubPosition != nil, duration > 0 else { return }
+        let target = targetSeconds(for: event)
+        scrubPosition = nil
+        position = target
+        positionDate = Date()
+        layoutTrack(animated: true)
+        placeFill()
+        onScrub?(nil)
+        onSeek?(target)
+    }
+
+    private func targetSeconds(for event: NSEvent) -> Double {
+        let x = convert(event.locationInWindow, from: nil).x
+        let fraction = min(max(Double(x / max(bounds.width, 1)), 0), 1)
+        return fraction * duration
+    }
+
+    func setInteractive(_ interactive: Bool) {
+        guard interactive != isInteractive else { return }
+        isInteractive = interactive
+        if !interactive {
+            isHovered = false
+            scrubPosition = nil
+        }
+        updateTrackingAreas()
+        layoutTrack(animated: false)
+    }
+
     override func layout() {
         super.layout()
         guard bounds.width > 0, bounds.height > 0 else { return }
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        let radius = bounds.height / 2
-        trackLayer.frame = bounds
-        trackLayer.cornerRadius = radius
-        fillLayer.bounds = bounds
-        fillLayer.position = CGPoint(x: bounds.width / 2, y: bounds.height / 2)
-        fillLayer.cornerRadius = radius
-        CATransaction.commit()
+        layoutTrack(animated: false)
         if bounds.width != lastWidth {
             lastWidth = bounds.width
             placeFill()
         }
+    }
+
+    private func layoutTrack(animated: Bool) {
+        guard bounds.width > 0, bounds.height > 0 else { return }
+        let expanded = isInteractive && duration > 0 && (isHovered || scrubPosition != nil)
+        let barH = expanded ? Self.activeHeight : Self.restingHeight
+        let radius = barH / 2
+        let trackRect = CGRect(x: 0, y: (bounds.height - barH) / 2, width: bounds.width, height: barH)
+        CATransaction.begin()
+        if animated {
+            CATransaction.setAnimationDuration(0.15)
+            CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .easeOut))
+        } else {
+            CATransaction.setDisableActions(true)
+        }
+        trackLayer.frame = trackRect
+        trackLayer.cornerRadius = radius
+        fillLayer.bounds = CGRect(origin: .zero, size: trackRect.size)
+        fillLayer.position = CGPoint(x: trackRect.width / 2, y: barH / 2)
+        fillLayer.cornerRadius = radius
+        updateFillColor(expanded: expanded)
+        CATransaction.commit()
     }
 
     private var isGolden = false
@@ -783,10 +968,15 @@ final class SmoothProgressBarView: NSView {
     func setGolden(_ golden: Bool) {
         guard golden != isGolden else { return }
         isGolden = golden
+        let expanded = isInteractive && duration > 0 && (isHovered || scrubPosition != nil)
+        updateFillColor(expanded: expanded)
+    }
+
+    private func updateFillColor(expanded: Bool) {
         let gold = CoverGlow.gold
-        fillLayer.backgroundColor = golden
+        fillLayer.backgroundColor = isGolden
             ? NSColor(srgbRed: gold.red, green: gold.green, blue: gold.blue, alpha: 1).cgColor
-            : NSColor.white.withAlphaComponent(0.9).cgColor
+            : NSColor.white.withAlphaComponent(expanded ? 1.0 : 0.9).cgColor
     }
 
     func update(position: Double, duration: Double, positionDate: Date, isPlaying: Bool, isShown: Bool) {
@@ -798,7 +988,7 @@ final class SmoothProgressBarView: NSView {
         self.positionDate = positionDate
         self.isPlaying = isPlaying
         self.isShown = isShown
-        placeFill()
+        if scrubPosition == nil { placeFill() }
         updateTicking()
     }
 
@@ -822,9 +1012,11 @@ final class SmoothProgressBarView: NSView {
         let width = bounds.width
         guard width > 0 else { return }
 
-        let now = Date()
         let elapsed: Double
-        if isPlaying {
+        if let scrubPosition {
+            elapsed = scrubPosition
+        } else if isPlaying {
+            let now = Date()
             elapsed = min(max(position, 0) + max(now.timeIntervalSince(positionDate), 0), max(duration, 0))
         } else {
             elapsed = max(position, 0)
@@ -837,7 +1029,7 @@ final class SmoothProgressBarView: NSView {
         fillLayer.transform = CATransform3DMakeTranslation(x, 0, 0)
         CATransaction.commit()
 
-        if duration > 0, elapsed >= duration {
+        if scrubPosition == nil, duration > 0, elapsed >= duration {
             ticker?.invalidate()
             ticker = nil
         }
@@ -877,14 +1069,44 @@ private struct PressScaleStyle: ButtonStyle {
 }
 
 
-/// The list of sound outputs shown over the cover when the output icon is clicked: the cover
-/// melts into its own deep blur (the same picture the cover change uses) and the outputs sit on
-/// its colours, in the manner of the iPhone's audio picker.
+/// The list of sound outputs — plus a smooth volume bar — shown over the cover when the output
+/// icon is clicked: the cover melts into its own deep blur (the same picture the cover change
+/// uses) and the controls sit on its colours, in the manner of the iPhone's audio picker.
 private struct OutputList: View {
     let outputs: [AudioOutputChoice]
+    let volume: Double
     /// The cover's deep blur, or nil (then a plain dark field).
     let backdrop: CGImage?
     let select: (String) -> Void
+    let setVolume: (Double) -> Void
+    let close: () -> Void
+
+    var body: some View {
+        ZStack {
+            CoverOverlayBackdrop(backdrop: backdrop, onTapBackground: close)
+            VStack(alignment: .leading, spacing: 10) {
+                CoverOverlayHeader(title: "AUDIO", close: close)
+                ScrollView(.vertical, showsIndicators: false) {
+                    VStack(spacing: 4) {
+                        ForEach(outputs) { output in
+                            OutputRow(output: output) { select(output.id) }
+                        }
+                    }
+                }
+                VolumeRow(volume: volume, setVolume: setVolume)
+            }
+            .padding(.top, 22)
+            .padding(.bottom, 18)
+            .padding(.horizontal, 18)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        }
+        .environment(\.colorScheme, .dark)
+    }
+}
+
+private struct CoverOverlayBackdrop: View {
+    let backdrop: CGImage?
+    let onTapBackground: () -> Void
 
     var body: some View {
         ZStack {
@@ -896,26 +1118,367 @@ private struct OutputList: View {
             } else {
                 Color(white: 0.14)
             }
-            Color.black.opacity(0.32)
-            VStack(alignment: .leading, spacing: 12) {
-                Text("AUDIO")
-                    .font(.system(size: 11, weight: .semibold))
-                    .tracking(1.4)
-                    .foregroundStyle(.white.opacity(0.6))
-                    .padding(.leading, 10)
-                // Rarely more than a handful; the first seven fit the cover.
-                VStack(spacing: 4) {
-                    ForEach(outputs.prefix(7)) { output in
-                        OutputRow(output: output) { select(output.id) }
-                    }
-                }
-                Spacer(minLength: 0)
+            Color.black.opacity(0.34)
+        }
+        .contentShape(Rectangle())
+        .onTapGesture(perform: onTapBackground)
+    }
+}
+
+private struct CoverOverlayHeader: View {
+    let title: String
+    let close: () -> Void
+    @State private var isHovered = false
+
+    var body: some View {
+        HStack {
+            Text(title)
+                .font(.system(size: 11, weight: .semibold))
+                .tracking(1.4)
+                .foregroundStyle(.white.opacity(0.62))
+            Spacer()
+            Button(action: close) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(.white.opacity(isHovered ? 0.9 : 0.6))
+                    .frame(width: 24, height: 24)
+                    .background(Circle().fill(.white.opacity(isHovered ? 0.2 : 0.1)))
+                    .contentShape(Circle())
             }
-            .padding(.top, 28)
+            .buttonStyle(.plain)
+            .onHover { hovering in
+                withAnimation(.easeOut(duration: 0.12)) { isHovered = hovering }
+            }
+        }
+        .padding(.leading, 10)
+        .padding(.trailing, 4)
+    }
+}
+
+private struct VolumeRow: View {
+    let volume: Double
+    let setVolume: (Double) -> Void
+    @State private var savedUnmutedVolume: Double = 0.45
+
+    var body: some View {
+        HStack(spacing: 11) {
+            Button {
+                if volume > 0.005 {
+                    savedUnmutedVolume = volume
+                    setVolume(0)
+                } else {
+                    setVolume(max(savedUnmutedVolume, 0.2))
+                }
+            } label: {
+                Image(systemName: volume <= 0.005 ? "speaker.slash.fill" : "speaker.fill")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.68))
+                    .frame(width: 22, height: 22)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            VolumeSliderBar(volume: volume, onChange: setVolume)
+                .frame(height: 16)
+
+            Button {
+                setVolume(min(volume + 0.1, 1))
+            } label: {
+                Image(systemName: "speaker.wave.3.fill")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.68))
+                    .frame(width: 22, height: 22)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 44)
+        .background(RoundedRectangle(cornerRadius: 14, style: .continuous)
+            .fill(.white.opacity(0.09)))
+    }
+}
+
+private struct VolumeSliderBar: NSViewRepresentable {
+    let volume: Double
+    let onChange: (Double) -> Void
+
+    func makeNSView(context: Context) -> VolumeSliderNSView { VolumeSliderNSView() }
+
+    func updateNSView(_ view: VolumeSliderNSView, context: Context) {
+        view.onChange = onChange
+        view.setVolume(volume)
+    }
+}
+
+private final class VolumeSliderNSView: NSView {
+    private static let restingHeight: CGFloat = 6
+    private static let activeHeight: CGFloat = 9
+
+    private let trackLayer = CALayer()
+    private let fillLayer = CALayer()
+    private var volume: Double = 0.5
+    private var isHovered = false
+    private var isDragging = false
+    private var tracking: NSTrackingArea?
+
+    var onChange: ((Double) -> Void)?
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        trackLayer.backgroundColor = NSColor.white.withAlphaComponent(0.20).cgColor
+        trackLayer.masksToBounds = true
+        fillLayer.backgroundColor = NSColor.white.withAlphaComponent(0.92).cgColor
+        trackLayer.addSublayer(fillLayer)
+        layer?.addSublayer(trackLayer)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard let superview else { return nil }
+        let local = convert(point, from: superview)
+        return bounds.insetBy(dx: -4, dy: -6).contains(local) ? self : nil
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking { removeTrackingArea(tracking) }
+        let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+                                  owner: self, userInfo: nil)
+        addTrackingArea(area)
+        tracking = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        isHovered = true
+        layoutBar(animated: true)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        isHovered = false
+        if !isDragging { layoutBar(animated: true) }
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        isDragging = true
+        layoutBar(animated: true)
+        applyEvent(event)
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard isDragging else { return }
+        applyEvent(event)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard isDragging else { return }
+        isDragging = false
+        applyEvent(event)
+        layoutBar(animated: true)
+    }
+
+    private func applyEvent(_ event: NSEvent) {
+        let x = convert(event.locationInWindow, from: nil).x
+        let next = min(max(Double(x / max(bounds.width, 1)), 0), 1)
+        volume = next
+        placeFill()
+        onChange?(next)
+    }
+
+    func setVolume(_ next: Double) {
+        guard !isDragging else { return }
+        let clamped = min(max(next, 0), 1)
+        guard abs(clamped - volume) > 0.001 else { return }
+        volume = clamped
+        placeFill()
+    }
+
+    override func layout() {
+        super.layout()
+        layoutBar(animated: false)
+        placeFill()
+    }
+
+    private func layoutBar(animated: Bool) {
+        guard bounds.width > 0, bounds.height > 0 else { return }
+        let expanded = isHovered || isDragging
+        let barH = expanded ? Self.activeHeight : Self.restingHeight
+        let radius = barH / 2
+        let rect = CGRect(x: 0, y: (bounds.height - barH) / 2, width: bounds.width, height: barH)
+        CATransaction.begin()
+        if animated {
+            CATransaction.setAnimationDuration(0.15)
+            CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .easeOut))
+        } else {
+            CATransaction.setDisableActions(true)
+        }
+        trackLayer.frame = rect
+        trackLayer.cornerRadius = radius
+        fillLayer.bounds = CGRect(origin: .zero, size: rect.size)
+        fillLayer.position = CGPoint(x: rect.width / 2, y: barH / 2)
+        fillLayer.cornerRadius = radius
+        fillLayer.backgroundColor = NSColor.white.withAlphaComponent(expanded ? 1.0 : 0.92).cgColor
+        CATransaction.commit()
+    }
+
+    private func placeFill() {
+        let width = bounds.width
+        guard width > 0 else { return }
+        let filled = volume <= 0.002 ? 0 : max(width * CGFloat(volume), 4)
+        let x = -(width - filled)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        fillLayer.transform = CATransform3DMakeTranslation(x, 0, 0)
+        CATransaction.commit()
+    }
+}
+
+/// The upcoming songs in the player's queue, shown over the blurred cover when the cover is
+/// clicked on the Lock Screen. Clicking a song jumps straight to it.
+private struct UpNextList: View {
+    let state: UpNextState
+    let isGolden: Bool
+    let backdrop: CGImage?
+    let play: (UpcomingTrack) -> Void
+    let close: () -> Void
+
+    var body: some View {
+        ZStack {
+            CoverOverlayBackdrop(backdrop: backdrop, onTapBackground: close)
+            VStack(alignment: .leading, spacing: 10) {
+                CoverOverlayHeader(title: "UP NEXT", close: close)
+                switch state {
+                case .tracks(let tracks) where !tracks.isEmpty:
+                    ScrollView(.vertical, showsIndicators: false) {
+                        VStack(spacing: 4) {
+                            ForEach(Array(tracks.enumerated()), id: \.element.id) { index, track in
+                                UpNextRow(index: index + 1, track: track, isGolden: isGolden) {
+                                    play(track)
+                                }
+                            }
+                        }
+                    }
+                case .loading:
+                    centered { ProgressView().controlSize(.small) }
+                case .shuffle:
+                    centered {
+                        VStack(spacing: 8) {
+                            Image(systemName: "infinity")
+                                .font(.system(size: 44, weight: .light))
+                                .foregroundStyle(isGolden
+                                    ? Color(red: 1.0, green: 0.84, blue: 0.45).opacity(0.85)
+                                    : .white.opacity(0.75))
+                            Text("Shuffle")
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundStyle(.white.opacity(0.5))
+                        }
+                    }
+                case .tracks:
+                    message("music.note.list", "Nothing queued next")
+                case .unavailable:
+                    message("questionmark", "Up Next isn't available")
+                }
+            }
+            .padding(.top, 22)
+            .padding(.bottom, 18)
             .padding(.horizontal, 18)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
         .environment(\.colorScheme, .dark)
+    }
+}
+
+private extension UpNextList {
+    func centered(@ViewBuilder _ content: () -> some View) -> some View {
+        VStack {
+            Spacer()
+            HStack { Spacer(); content(); Spacer() }
+            Spacer()
+        }
+        .allowsHitTesting(false)
+    }
+
+    func message(_ symbol: String, _ text: String) -> some View {
+        centered {
+            VStack(spacing: 6) {
+                Image(systemName: symbol)
+                    .font(.system(size: 22, weight: .regular))
+                    .foregroundStyle(.white.opacity(0.32))
+                Text(text)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.5))
+            }
+        }
+    }
+}
+
+private struct UpNextRow: View {
+    let index: Int
+    let track: UpcomingTrack
+    let isGolden: Bool
+    let action: () -> Void
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 12) {
+                ZStack {
+                    if isHovered {
+                        Image(systemName: "play.fill")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(isGolden
+                                ? Color(red: 1.0, green: 0.84, blue: 0.45)
+                                : .white)
+                    } else {
+                        Text("\(index)")
+                            .font(.system(size: 12, weight: .semibold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(.white.opacity(0.4))
+                    }
+                }
+                .frame(width: 26, height: 26)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(track.title)
+                        .font(.system(size: 14.5, weight: .medium))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                    if !track.artist.isEmpty {
+                        Text(track.artist)
+                            .font(.system(size: 12))
+                            .foregroundStyle(.white.opacity(0.58))
+                            .lineLimit(1)
+                    }
+                }
+                Spacer(minLength: 4)
+                if track.duration > 0 {
+                    Text(Self.format(track.duration))
+                        .font(.system(size: 11, weight: .medium, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(.white.opacity(0.42))
+                }
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 50)
+            .background(RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(.white.opacity(isHovered ? 0.11 : 0)))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering in
+            withAnimation(.easeOut(duration: 0.12)) { isHovered = hovering }
+        }
+    }
+
+    private static func format(_ seconds: Double) -> String {
+        let s = max(Int(seconds.rounded()), 0)
+        return s >= 3600
+            ? String(format: "%d:%02d:%02d", s / 3600, s / 60 % 60, s % 60)
+            : String(format: "%d:%02d", s / 60, s % 60)
     }
 }
 

@@ -1,4 +1,5 @@
 import AppKit
+import AudioToolbox
 import CoreAudio
 import CoreImage
 import CryptoKit
@@ -100,6 +101,17 @@ final class LockScreenPlayer {
     private var waitingForArtwork = false
     private var artworkGeneration = 0
     private var progressGeneration = 0
+    private var upNextGeneration = 0
+    private var selectedAirPlayID: String?
+    /// Bumped each time the Audio sheet opens or an output is picked, so a slow answer about
+    /// where the sound goes never overrides a newer one.
+    private var routeGeneration = 0
+    /// False from the moment the Audio sheet opens until Music has said whether it's playing to
+    /// an AirPlay device; volume moved meanwhile waits here instead of going to the Mac.
+    private var routeKnown = true
+    private var volumeAwaitingRoute: Double?
+    private var pendingRemoteVolume: Double?
+    private var isApplyingRemoteVolume = false
     private var hideTask: Task<Void, Never>?
     /// While the saver is up: when it started, and a light watch for the input that dismisses it.
     private var saverStartedAt: Date?
@@ -262,7 +274,7 @@ final class LockScreenPlayer {
         saverWatchTimer = nil
         saverStartedAt = running ? Date() : nil
         if running, !screensAsleep { watchForSaverDismissal() }
-        if running { setShowsOutputs(false) }   // the list goes with the buttons
+        if running { closeOverlays() }   // sheets go with the buttons
         guard running != model.hidesControls else { return }
         lockLog.notice("saver running \(running, privacy: .public) -> controls \(running ? "hidden" : "shown", privacy: .public)")
         withAnimation(.smooth(duration: 0.4)) { model.hidesControls = running }
@@ -306,6 +318,7 @@ final class LockScreenPlayer {
             model.position = 0
             model.duration = 0
             model.positionDate = Date()
+            if model.showsUpNext { refreshUpNext() }
         }
         // Only decode artwork & compute GPU glow while the card can actually be shown.
         if canShowCard {
@@ -403,27 +416,65 @@ final class LockScreenPlayer {
             model.isFavorite = favorite
             model.isGolden = MusicPoller.showsGold(favorite: favorite)   // starring turns it gold right away
             poller.setFavorite(favorite)
+        case .seek(let seconds):
+            progressGeneration += 1
+            let clamped = min(max(seconds, 0), max(model.duration, seconds))
+            model.position     = clamped
+            model.positionDate = Date()
+            poller.seek(to: clamped)
+            refreshProgressSoon()
         case .toggleOutputs:
             if model.showsOutputs {
                 setShowsOutputs(false)
                 return
             }
-            // The Mac's own outputs at once; Music's AirPlay devices join a moment later
-            // (asking Music takes a fraction of a second).
+            if model.showsUpNext { model.showsUpNext = false }
+            // The Mac's own outputs and volume at once; Music's AirPlay devices join a moment
+            // later (asking Music takes a fraction of a second).
+            selectedAirPlayID = nil
+            routeGeneration += 1
+            let generation = routeGeneration
+            routeKnown = false
+            volumeAwaitingRoute = nil
+            if let caVol = Self.coreAudioVolume() { model.volume = caVol }
             model.outputs = Self.audioOutputs(airPlay: [])
             setShowsOutputs(true)
+            let source = model.source
             Task {
-                let airPlay = await Task.detached(priority: .userInitiated) { MusicPoller.airPlayDevices() }.value
-                guard self.model.showsOutputs else { return }
-                self.model.outputs = Self.audioOutputs(airPlay: airPlay)
+                let (airPlay, appVol) = await Task.detached(priority: .userInitiated) {
+                    let ap = MusicPoller.airPlayDevices()
+                    let pv = ap.contains(where: { $0.selected }) ? nil : MusicPoller.playerVolume(from: source)
+                    return (ap, pv)
+                }.value
+                guard generation == self.routeGeneration else { return }
+                let activeAP = airPlay.first(where: { $0.selected })
+                self.selectedAirPlayID = activeAP?.id
+                self.routeKnown = true
+                if let waiting = self.volumeAwaitingRoute {
+                    // Moved before we knew: now it goes where the sound really is.
+                    self.volumeAwaitingRoute = nil
+                    self.applyVolume(waiting)
+                } else if self.model.showsOutputs {
+                    if let activeAP {
+                        self.model.volume = Double(activeAP.volume) / 100
+                    } else if Self.coreAudioVolume() == nil, let appVol {
+                        self.model.volume = appVol
+                    }
+                }
+                if self.model.showsOutputs { self.model.outputs = Self.audioOutputs(airPlay: airPlay) }
             }
         case .selectOutput(let id):
             setShowsOutputs(false)
+            routeGeneration += 1
+            routeKnown = true
+            volumeAwaitingRoute = nil
             if id.hasPrefix("ap:") {
                 let persistentID = String(id.dropFirst(3))
+                selectedAirPlayID = persistentID
                 Task.detached(priority: .userInitiated) { MusicPoller.selectAirPlayDevice(persistentID) }
                 model.outputSymbol = "airplay.audio"
             } else if let device = UInt32(id.dropFirst(3)) {
+                selectedAirPlayID = nil
                 Self.makeDefaultOutput(device)
                 // And Music back on the Mac, if it was playing to an AirPlay device.
                 Task.detached(priority: .userInitiated) {
@@ -433,19 +484,103 @@ final class LockScreenPlayer {
                 }
                 model.outputSymbol = Self.outputDeviceSymbol()
             }
+        case .setVolume(let volume):
+            let clamped = min(max(volume, 0), 1)
+            model.volume = clamped
+            guard routeKnown else {
+                volumeAwaitingRoute = clamped
+                return
+            }
+            applyVolume(clamped)
+        case .toggleUpNext:
+            if model.showsUpNext {
+                setShowsUpNext(false)
+                return
+            }
+            if model.showsOutputs { model.showsOutputs = false }
+            setShowsUpNext(true)
+            refreshUpNext()
+        case .playUpcoming(let item):
+            setShowsUpNext(false)
+            progressGeneration += 1
+            model.position     = 0
+            model.positionDate = Date()
+            model.isPlaying    = true
+            updateResyncTimer()
+            poller.playUpcoming(item)
+            refreshProgressSoon()
         }
     }
 
-    // MARK: Output list
+    /// Sends a volume to wherever the sound goes: the AirPlay device Music plays to, else the
+    /// Mac's output, else (fixed-volume outputs such as a display) the player's own volume.
+    private func applyVolume(_ volume: Double) {
+        if selectedAirPlayID == nil, Self.setCoreAudioVolume(volume) { return }
+        applyRemoteVolume(volume)
+    }
 
-    /// Full-screen, nearly invisible panels behind the card while the output list is open, so a
-    /// click anywhere on the screen — the moving backdrop included, which belongs to the lock
-    /// screen and never reaches the app — closes the list. Gone as soon as it closes, so they
-    /// never stand in the way of the password field.
+    private func applyRemoteVolume(_ volume: Double) {
+        pendingRemoteVolume = volume
+        guard !isApplyingRemoteVolume else { return }
+        isApplyingRemoteVolume = true
+        let airPlayID = selectedAirPlayID
+        let source = model.source
+        Task {
+            while let next = self.pendingRemoteVolume {
+                self.pendingRemoteVolume = nil
+                await Task.detached(priority: .userInitiated) {
+                    if let airPlayID {
+                        MusicPoller.setAirPlayVolume(next, persistentID: airPlayID)
+                    } else {
+                        MusicPoller.setPlayerVolume(next, for: source)
+                    }
+                }.value
+            }
+            self.isApplyingRemoteVolume = false
+        }
+    }
+
+    private func refreshUpNext() {
+        let source = model.source
+        upNextGeneration += 1
+        let gen = upNextGeneration
+        // A list already up stays while it refreshes; anything else shows the spinner.
+        if case .tracks(let t) = model.upNext, !t.isEmpty {} else { model.upNext = .loading }
+        Task {
+            let state = await Task.detached(priority: .userInitiated) {
+                MusicPoller.fetchUpNext(from: source)
+            }.value
+            guard gen == self.upNextGeneration else { return }
+            self.model.upNext = state
+        }
+    }
+
+    // MARK: Cover overlays
+
+    /// Full-screen, nearly invisible panels behind the card while an overlay (Audio or Up Next)
+    /// is open, so a click anywhere on the screen — the moving backdrop included, which belongs
+    /// to the lock screen and never reaches the app — closes it. Gone as soon as it closes, so
+    /// they never stand in the way of the password field.
     private var outputCatchers: [NSPanel] = []
 
     private func setShowsOutputs(_ shows: Bool) {
         if model.showsOutputs != shows { model.showsOutputs = shows }
+        syncOverlayCatchers()
+    }
+
+    private func setShowsUpNext(_ shows: Bool) {
+        if model.showsUpNext != shows { model.showsUpNext = shows }
+        syncOverlayCatchers()
+    }
+
+    private func closeOverlays() {
+        if model.showsOutputs { model.showsOutputs = false }
+        if model.showsUpNext { model.showsUpNext = false }
+        syncOverlayCatchers()
+    }
+
+    private func syncOverlayCatchers() {
+        let shows = model.showsOutputs || model.showsUpNext
         if shows, outputCatchers.isEmpty, !panels.isEmpty {
             for screen in NSScreen.screens {
                 let catcher = NSPanel(contentRect: screen.frame, styleMask: [.borderless, .nonactivatingPanel],
@@ -458,7 +593,7 @@ final class LockScreenPlayer {
                 catcher.isReleasedWhenClosed = false
                 catcher.hidesOnDeactivate = false
                 catcher.animationBehavior = .none
-                catcher.contentView = ClickCatcherView { [weak self] in self?.setShowsOutputs(false) }
+                catcher.contentView = ClickCatcherView { [weak self] in self?.closeOverlays() }
                 catcher.setFrame(screen.frame, display: true)
                 catcher.orderFrontRegardless()
                 if !isPreview { skyLight?.adopt(catcher) }
@@ -532,7 +667,7 @@ final class LockScreenPlayer {
     private func hide() {
         hideTask?.cancel()
         hideTask = nil
-        setShowsOutputs(false)
+        closeOverlays()
         guard !panels.isEmpty else { return }
         // Unlocking clears synchronously: the lock-screen space floats over the desktop too.
         if !isLocked {
@@ -624,10 +759,76 @@ final class LockScreenPlayer {
         return name?.takeRetainedValue() as String? ?? ""
     }
 
+    /// Reads the default output device's virtual main volume (0…1), or nil when the device has
+    /// fixed hardware volume (such as an HDMI / DisplayPort display).
+    private static func coreAudioVolume() -> Double? {
+        guard let device = defaultOutputDevice() else { return nil }
+        var volAddr = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwareServiceDeviceProperty_VirtualMainVolume,
+            mScope: kAudioDevicePropertyScopeOutput,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var settable = DarwinBoolean(false)
+        guard AudioObjectHasProperty(device, &volAddr),
+              AudioObjectIsPropertySettable(device, &volAddr, &settable) == noErr,
+              settable.boolValue else { return nil }
+
+        var muteAddr = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyMute,
+            mScope: kAudioDevicePropertyScopeOutput,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var muted: UInt32 = 0
+        var muteSize = UInt32(MemoryLayout<UInt32>.size)
+        if AudioObjectHasProperty(device, &muteAddr),
+           AudioObjectGetPropertyData(device, &muteAddr, 0, nil, &muteSize, &muted) == noErr,
+           muted != 0 {
+            return 0
+        }
+
+        var vol: Float32 = 0
+        var size = UInt32(MemoryLayout<Float32>.size)
+        guard AudioObjectGetPropertyData(device, &volAddr, 0, nil, &size, &vol) == noErr else { return nil }
+        return Double(min(max(vol, 0), 1))
+    }
+
+    /// Sets the default output device's virtual main volume (0…1). Returns false when the
+    /// device doesn't expose settable volume so the caller can fall back to player volume.
+    private static func setCoreAudioVolume(_ volume: Double) -> Bool {
+        guard let device = defaultOutputDevice() else { return false }
+        var volAddr = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwareServiceDeviceProperty_VirtualMainVolume,
+            mScope: kAudioDevicePropertyScopeOutput,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var settable = DarwinBoolean(false)
+        guard AudioObjectHasProperty(device, &volAddr),
+              AudioObjectIsPropertySettable(device, &volAddr, &settable) == noErr,
+              settable.boolValue else { return false }
+
+        var muteAddr = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyMute,
+            mScope: kAudioDevicePropertyScopeOutput,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        if AudioObjectHasProperty(device, &muteAddr) {
+            var muteSettable = DarwinBoolean(false)
+            if AudioObjectIsPropertySettable(device, &muteAddr, &muteSettable) == noErr, muteSettable.boolValue {
+                var muteVal: UInt32 = volume <= 0.001 ? 1 : 0
+                let muteSize = UInt32(MemoryLayout<UInt32>.size)
+                _ = AudioObjectSetPropertyData(device, &muteAddr, 0, nil, muteSize, &muteVal)
+            }
+        }
+
+        var scalar = Float32(min(max(volume, 0), 1))
+        let size = UInt32(MemoryLayout<Float32>.size)
+        return AudioObjectSetPropertyData(device, &volAddr, 0, nil, size, &scalar) == noErr
+    }
+
     /// Every device the sound can go to right now (speakers, connected headphones, displays,
     /// AirPlay…), for the card's output list. Hidden helper devices (aggregates, devices
     /// apps create for themselves) are left out.
-    static func audioOutputs(airPlay: [(id: String, name: String, kind: String, selected: Bool)]) -> [AudioOutputChoice] {
+    static func audioOutputs(airPlay: [(id: String, name: String, kind: String, selected: Bool, volume: Int)]) -> [AudioOutputChoice] {
         var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDevices,
                                                  mScope: kAudioObjectPropertyScopeGlobal,
                                                  mElement: kAudioObjectPropertyElementMain)
