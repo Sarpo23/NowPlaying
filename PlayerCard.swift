@@ -1367,8 +1367,8 @@ private struct UpNextList: View {
                 case .shuffle:
                     centered {
                         VStack(spacing: 8) {
-                            Image(systemName: "infinity")
-                                .font(.system(size: 44, weight: .light))
+                            Image(systemName: "shuffle")
+                                .font(.system(size: 34, weight: .regular))
                                 .foregroundStyle(isGolden
                                     ? Color(red: 1.0, green: 0.84, blue: 0.45).opacity(0.85)
                                     : .white.opacity(0.75))
