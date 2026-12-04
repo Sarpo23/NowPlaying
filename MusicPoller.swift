@@ -5,8 +5,8 @@ import WidgetKit
 import os
 import os.log
 
-private let artLog = Logger(subsystem: "samuel.NowPlaying", category: "artwork")
-private let playbackLog = Logger(subsystem: "samuel.NowPlaying", category: "playback")
+private nonisolated let artLog = Logger(subsystem: "samuel.NowPlaying", category: "artwork")
+private nonisolated let playbackLog = Logger(subsystem: "samuel.NowPlaying", category: "playback")
 
 nonisolated struct TrackKey: Equatable, Sendable {
     let title: String
@@ -97,6 +97,7 @@ class MusicPoller: NSObject {
         wantedArtTrack.withLock { $0 == nil || $0 == key }
     }
     private var catalogEmptyTrack: TrackKey?  // track for which iTunes returned 200 with no match
+    private var artStyleGeneration = 0
     private var artAttempts = 0
     private var nextArtAttempt = Date.distantPast
     private var isFetchingArt = false
@@ -200,7 +201,9 @@ class MusicPoller: NSObject {
         }
         NotificationCenter.default.addObserver(forName: Self.coverStyleDidChange, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
-                guard let self, let current = self.current else { return }
+                guard let self else { return }
+                self.artStyleGeneration += 1
+                guard let current = self.current else { return }
                 // Fetch the current song's cover again, the other way.
                 self.lastArtTrack = nil
                 self.artChaseTrack = nil
@@ -364,6 +367,56 @@ class MusicPoller: NSObject {
         }
         if action == "playpause" { lastUserPlayPause = Date() }
         executeAppleScript("tell application \"\(lastSource.rawValue)\" to \(action)")
+    }
+
+    /// Jumps to `seconds` within the current track.
+    func seek(to seconds: Double) {
+        guard Self.isRunning(lastSource) else {
+            poll()
+            return
+        }
+        let clamped = max(seconds, 0)
+        executeAppleScript("tell application \"\(lastSource.rawValue)\" to set player position to \(clamped)")
+    }
+
+    /// Jumps straight to an upcoming track from the Up Next overlay: via MediaRemote's queue
+    /// command when the item carries a queue identifier, falling back to Music's playlist index
+    /// or stepping forward in the active player.
+    func playUpcoming(_ item: UpcomingTrack) {
+        let source = lastSource
+        Task.detached(priority: .userInitiated) {
+            var handled = false
+            if let itemID = item.contentItemID, !itemID.isEmpty {
+                handled = MusicPoller.mediaRemotePlayItem(itemID, source: source)
+            }
+            if !handled, MusicPoller.isRunning(source) {
+                if source == .music, let idx = item.playlistIndex {
+                    _ = MusicPoller.runAppleScript("""
+                    tell application "Music"
+                        try
+                            play track \(idx) of current playlist
+                        on error
+                            repeat \(max(item.offset, 1)) times
+                                next track
+                            end repeat
+                        end try
+                    end tell
+                    """)
+                } else if item.offset > 0 {
+                    _ = MusicPoller.runAppleScript("""
+                    tell application "\(source.rawValue)"
+                        repeat \(item.offset) times
+                            next track
+                        end repeat
+                    end tell
+                    """)
+                }
+            }
+            try? await Task.sleep(nanoseconds: 100_000_000)
+            await MainActor.run { [weak self] in self?.poll() }
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            await MainActor.run { [weak self] in self?.poll() }
+        }
     }
 
     /// The keyboard's play key goes to whichever app played last (say, a paused YouTube video
@@ -611,13 +664,16 @@ class MusicPoller: NSObject {
         let localRetries = attempt == 1 ? Self.localArtworkRetries : 1
         let installedAlbum = lastArtAlbum
         let shouldPlaceFallback = attempt == Self.placeholderAfterAttempts
-        Task {
+        let styleGen = artStyleGeneration
+        Task { [weak self] in
             let (result, catalogWasEmpty, fromLibrary) = await Task.detached(priority: .userInitiated) {
                 await MusicPoller.acquireArtwork(info, to: url, useCatalog: useCatalog,
                                                  localRetries: localRetries, installedAlbum: installedAlbum)
             }.value
+            guard let self else { return }
             var placedPlaceholder: ArtworkResult?
-            if result == .failed, shouldPlaceFallback, info.key == self.artChaseTrack {
+            if result == .failed, shouldPlaceFallback,
+               info.key == self.artChaseTrack, styleGen == self.artStyleGeneration {
                 placedPlaceholder = await Task.detached(priority: .userInitiated) {
                     MusicPoller.installPlaceholder(to: url)
                 }.value
@@ -627,9 +683,13 @@ class MusicPoller: NSObject {
                 self.lastArtURL = nil
             }
             self.isFetchingArt = false
-            guard info.key == self.artChaseTrack else {
-                // Another track started while this fetch was in flight — chase it immediately
-                // instead of waiting up to 60 s for the safety timer.
+            guard info.key == self.artChaseTrack, styleGen == self.artStyleGeneration else {
+                // Another track started (or the cover style changed) while this fetch was in
+                // flight — chase immediately instead of waiting up to 60 s for the safety timer.
+                if styleGen != self.artStyleGeneration {
+                    self.lastArtTrack = nil
+                    self.artChaseTrack = nil
+                }
                 if let current = self.current { self.chaseArtwork(for: current) }
                 return
             }
@@ -700,11 +760,20 @@ class MusicPoller: NSObject {
     /// widget isn't held back by the service's delay after a song change.
     private func refineFromNowPlaying(_ info: TrackInfo, at url: URL) {
         let installedAlbum = info.album
+        let styleGen = artStyleGeneration
         Task {
             let result = await Task.detached(priority: .utility) {
                 await MusicPoller.nowPlayingCover(for: info, to: url, asks: MusicPoller.nowPlayingAsks,
                                                   installedAlbum: installedAlbum)
             }.value
+            guard styleGen == self.artStyleGeneration, !Self.prefersAlbumCover else {
+                if result == .updated, let current = self.current {
+                    self.lastArtTrack = nil
+                    self.artChaseTrack = nil
+                    self.chaseArtwork(for: current)
+                }
+                return
+            }
             guard result == .updated, info.key == self.current?.key else { return }
             self.reloadWidget()
             self.updateHandlers.forEach { $0(self.current) }
@@ -716,8 +785,9 @@ class MusicPoller: NSObject {
     private nonisolated static let scriptLock = NSLock()
 
     /// Music's AirPlay picker (other than this Mac): HomePods, Apple TVs, AirPlay speakers and
-    /// the Bluetooth headphones it can reach. Never launches Music.
-    nonisolated static func airPlayDevices() -> [(id: String, name: String, kind: String, selected: Bool)] {
+    /// the Bluetooth headphones it can reach, along with each device's AirPlay volume (0…100).
+    /// Never launches Music.
+    nonisolated static func airPlayDevices() -> [(id: String, name: String, kind: String, selected: Bool, volume: Int)] {
         guard isRunning(.music) else { return [] }
         let out = runAppleScript("""
         tell application "Music"
@@ -725,7 +795,11 @@ class MusicPoller: NSObject {
             repeat with d in (every AirPlay device)
                 try
                     if (available of d) and (kind of d as text) is not "computer" then
-                        set out to out & (persistent ID of d) & tab & (name of d) & tab & (kind of d as text) & tab & (selected of d as text) & linefeed
+                        set volText to "50"
+                        try
+                            set volText to (sound volume of d as text)
+                        end try
+                        set out to out & (persistent ID of d) & tab & (name of d) & tab & (kind of d as text) & tab & (selected of d as text) & tab & volText & linefeed
                     end if
                 end try
             end repeat
@@ -735,7 +809,104 @@ class MusicPoller: NSObject {
         return out.split(separator: "\n").compactMap { line in
             let f = line.components(separatedBy: "\t")
             guard f.count >= 4 else { return nil }
-            return (f[0], f[1], f[2], f[3] == "true")
+            let vol = f.count >= 5 ? (Int(f[4]) ?? 50) : 50
+            return (f[0], f[1], f[2], f[3] == "true", max(0, min(100, vol)))
+        }
+    }
+
+    /// Sets the volume (0…1) of the selected AirPlay device in Music.
+    nonisolated static func setAirPlayVolume(_ volume: Double, persistentID: String) {
+        guard isRunning(.music) else { return }
+        let pct = max(0, min(100, Int((volume * 100).rounded())))
+        _ = runAppleScript("tell application \"Music\" to try\nset sound volume of (first AirPlay device whose persistent ID is \(appleScriptQuoted(persistentID))) to \(pct)\nend try")
+    }
+
+    /// Reads the player app's own volume (0…1), used when the Mac's output device has fixed
+    /// hardware volume (e.g. an HDMI / DisplayPort monitor).
+    nonisolated static func playerVolume(from source: Source) -> Double? {
+        guard isRunning(source) else { return nil }
+        guard let out = runAppleScript("tell application \"\(source.rawValue)\" to return (sound volume as string)"),
+              let pct = Int(out.trimmingCharacters(in: .whitespacesAndNewlines)) else { return nil }
+        return Double(max(0, min(100, pct))) / 100
+    }
+
+    /// Sets the player app's own volume (0…1).
+    nonisolated static func setPlayerVolume(_ volume: Double, for source: Source) {
+        guard isRunning(source) else { return }
+        let pct = max(0, min(100, Int((volume * 100).rounded())))
+        _ = runAppleScript("tell application \"\(source.rawValue)\" to set sound volume to \(pct)")
+    }
+
+    /// What comes next (up to 6 songs), only as far as it's really known: with shuffle on the
+    /// order isn't known ahead, so that's all it says. Otherwise asks the system's Now Playing
+    /// queue (sees Play Next, AutoPlay and streamed playlists) — only when it belongs to the
+    /// player the card shows — then Apple Music's `current playlist`.
+    nonisolated static func fetchUpNext(from source: Source) -> UpNextState {
+        guard isRunning(source) else { return .unavailable }
+        if isShuffling(source) { return .shuffle }
+        if let mr = mediaRemoteUpNext(source: source), !mr.isEmpty { return .tracks(mr) }
+        if source == .music, let list = musicPlaylistUpNext(limit: 6) { return .tracks(list) }
+        return .unavailable
+    }
+
+    private nonisolated static func isShuffling(_ source: Source) -> Bool {
+        let property = source == .music ? "shuffle enabled" : "shuffling"
+        let out = runAppleScript("tell application \"\(source.rawValue)\" to return (\(property) as text)")
+        return out?.trimmingCharacters(in: .whitespacesAndNewlines) == "true"
+    }
+
+    /// The process ID of the player app, for checking who holds the system's Now Playing.
+    private nonisolated static func pid(of source: Source) -> pid_t? {
+        guard let bundleID = bundleIDs[source] else { return nil }
+        return NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
+            .first(where: { !$0.isTerminated })?.processIdentifier
+    }
+
+    /// Nil when Music couldn't say; empty when it says nothing follows.
+    private nonisolated static func musicPlaylistUpNext(limit: Int) -> [UpcomingTrack]? {
+        guard isRunning(.music) else { return nil }
+        let src = """
+        tell application "Music"
+            try
+                set pl to current playlist
+                set curIdx to index of current track
+                set total to count of tracks of pl
+                set repMode to (song repeat as string)
+                if curIdx <= 0 then return ""
+                set out to "OK" & linefeed
+                if total <= 1 then return out
+                set found to 0
+                set step to 1
+                repeat while found < \(limit) and step <= 20 and step < total
+                    set targetIdx to curIdx + step
+                    if targetIdx > total then
+                        if repMode is "all" then
+                            set targetIdx to ((targetIdx - 1) mod total) + 1
+                        else
+                            exit repeat
+                        end if
+                    end if
+                    try
+                        set t to track targetIdx of pl
+                        if enabled of t then
+                            set found to found + 1
+                            set out to out & (targetIdx as string) & "|||" & (step as string) & "|||" & (name of t) & "|||" & (artist of t) & "|||" & (duration of t as string) & linefeed
+                        end if
+                    end try
+                    set step to step + 1
+                end repeat
+                return out
+            end try
+            return ""
+        end tell
+        """
+        guard let out = runAppleScript(src), out.hasPrefix("OK") else { return nil }
+        return out.split(separator: "\n").dropFirst().compactMap { line in
+            let f = line.components(separatedBy: "|||")
+            guard f.count >= 5, let plIdx = Int(f[0]), let step = Int(f[1]), !f[2].isEmpty else { return nil }
+            let dur = Double(f[4].replacingOccurrences(of: ",", with: ".")) ?? 0
+            return UpcomingTrack(id: "pl:\(plIdx):\(step)", contentItemID: nil, playlistIndex: plIdx,
+                                 offset: step, title: f[2], artist: f[3], duration: max(dur, 0))
         }
     }
 
@@ -743,7 +914,7 @@ class MusicPoller: NSObject {
     nonisolated static func selectAirPlayDevice(_ persistentID: String?) {
         guard isRunning(.music) else { return }
         // A list of one device: Music refuses a plain "every … whose" filter here.
-        let target = persistentID.map { "{first AirPlay device whose persistent ID is \"\($0)\"}" }
+        let target = persistentID.map { "{first AirPlay device whose persistent ID is \(appleScriptQuoted($0))}" }
             ?? "{first AirPlay device whose kind is computer}"
         _ = runAppleScript("tell application \"Music\" to set current AirPlay devices to \(target)")
     }
@@ -957,8 +1128,20 @@ class MusicPoller: NSObject {
     /// Marks or unmarks the current Music track as a favourite.
     func setFavorite(_ favorite: Bool) {
         guard lastSource == .music, Self.isRunning(.music) else { return }
+        if var updated = current, updated.source == .music {
+            updated.isFavorite = favorite
+            current = updated
+            lastIsFavorite = favorite
+            Self.saveToGroup(updated)
+            reloadWidget()
+        }
         Task.detached(priority: .userInitiated) {
             _ = MusicPoller.runAppleScript("tell application \"Music\" to set favorited of current track to \(favorite)")
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                self.updateHandlers.forEach { $0(self.current) }
+                self.poll()
+            }
         }
     }
 
@@ -1222,32 +1405,63 @@ class MusicPoller: NSObject {
         return install(tmp, to: url)
     }
 
-    /// Asks the system's Now Playing service for the current item, writing its artwork to
-    /// `file`; returns the item's title and artist, or nil when there's no answer. Since macOS
-    /// 15.4 that service only answers platform binaries, so the asking is done by
-    /// /usr/bin/perl, which is one, with a small library of ours loaded into it
-    /// (NowPlayingArtworkHelper/). A quarter of a second; given up after four.
-    private nonisolated static func nowPlayingArtwork(to file: URL) -> (title: String, artist: String, hasArtwork: Bool)? {
+    /// Runs `NowPlayingArtworkHelper` inside `/usr/bin/perl` (a platform binary, which
+    /// MediaRemote still answers on macOS 15.4+) and parses its JSON line.
+    private nonisolated static func runMediaRemoteHelper(environment: [String: String],
+                                                         timeoutSeconds: Double = 4) -> [String: Any]? {
         guard let script = Bundle.main.url(forResource: "now-playing-artwork", withExtension: "pl"),
               let library = Bundle.main.url(forResource: "libNowPlayingArtwork", withExtension: "dylib")
         else { return nil }
-        try? FileManager.default.removeItem(at: file)
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/perl")
         process.arguments = [script.path, library.path]
-        process.environment = ["NOWPLAYING_ARTWORK_OUT": file.path]
+        process.environment = environment
         let output = Pipe()
         process.standardOutput = output
         process.standardError = FileHandle.nullDevice
         do { try process.run() } catch { return nil }
         let timeout = DispatchWorkItem { if process.isRunning { process.terminate() } }
-        DispatchQueue.global().asyncAfter(deadline: .now() + 4, execute: timeout)
+        DispatchQueue.global().asyncAfter(deadline: .now() + timeoutSeconds, execute: timeout)
         let data = output.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
         timeout.cancel()
-        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+        return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+    }
+
+    private nonisolated static func nowPlayingArtwork(to file: URL) -> (title: String, artist: String, hasArtwork: Bool)? {
+        try? FileManager.default.removeItem(at: file)
+        guard let json = runMediaRemoteHelper(environment: ["NOWPLAYING_ARTWORK_OUT": file.path]),
               let title = json["title"] as? String else { return nil }
         return (title, json["artist"] as? String ?? "", json["artwork"] as? Bool == true)
+    }
+
+    /// Nil when the system's Now Playing belongs to another app or doesn't answer.
+    private nonisolated static func mediaRemoteUpNext(source: Source) -> [UpcomingTrack]? {
+        guard let pid = pid(of: source),
+              let json = runMediaRemoteHelper(environment: ["NOWPLAYING_HELPER_MODE": "queue",
+                                                            "NOWPLAYING_EXPECT_PID": String(pid)],
+                                              timeoutSeconds: 6),
+              let items = json["queue"] as? [[String: Any]] else { return nil }
+        return items.enumerated().compactMap { index, dict in
+            guard let title = dict["title"] as? String, !title.isEmpty else { return nil }
+            let rawID = dict["id"] as? String ?? ""
+            let itemID = rawID.isEmpty ? nil : rawID
+            let offset = (dict["offset"] as? Int) ?? (index + 1)
+            let artist = dict["artist"] as? String ?? ""
+            let duration = (dict["duration"] as? Double) ?? 0
+            return UpcomingTrack(id: "mr:\(rawID):\(offset)", contentItemID: itemID, playlistIndex: nil,
+                                 offset: offset, title: title, artist: artist, duration: max(duration, 0))
+        }
+    }
+
+    private nonisolated static func mediaRemotePlayItem(_ itemID: String, source: Source) -> Bool {
+        guard let pid = pid(of: source),
+              let json = runMediaRemoteHelper(environment: [
+                  "NOWPLAYING_HELPER_MODE": "play_item",
+                  "NOWPLAYING_ITEM_ID": itemID,
+                  "NOWPLAYING_EXPECT_PID": String(pid),
+              ], timeoutSeconds: 6) else { return false }
+        return json["ok"] as? Bool == true
     }
 
     private nonisolated static func install(_ tmp: URL, to url: URL) -> ArtworkResult {
@@ -1401,8 +1615,11 @@ class MusicPoller: NSObject {
             d?.set(golden, forKey: "trackGolden")
             d?.set(golden && !red, forKey: "trackTrophy")   // no trophy on Mar Mejía's songs
             d?.set(red, forKey: "trackRed")
+            // Starring doesn't turn songs gold here; a leftover key from the normal edition
+            // would make the Settings preview think it does.
+            d?.removeObject(forKey: "trackFavorite")
         } else {
-            ["trackTitle", "trackArtist", "trackAlbum", "trackGolden", "trackTrophy", "trackRed"].forEach { d?.removeObject(forKey: $0) }
+            ["trackTitle", "trackArtist", "trackAlbum", "trackGolden", "trackTrophy", "trackRed", "trackFavorite"].forEach { d?.removeObject(forKey: $0) }
             d?.set(false, forKey: "isPlaying")
         }
     }

@@ -75,6 +75,8 @@ struct NowPlayingProvider: TimelineProvider {
             face.title = ""
             face.artist = ""
             face.cover = nil
+            face.isGolden = false
+            face.showsTrophy = false
         }
         completion(NowPlayingEntry(face: face))
     }
@@ -99,6 +101,8 @@ struct NowPlayingProvider: TimelineProvider {
                 face.title = ""
                 face.artist = ""
                 face.cover = nil
+                face.isGolden = false
+                face.showsTrophy = false
             }
             return NowPlayingEntry(face: face)
         }

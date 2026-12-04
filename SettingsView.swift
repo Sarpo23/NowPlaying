@@ -139,6 +139,7 @@ struct SettingsView: View {
     @State private var trackTitle = ""
     @State private var trackArtist = ""
     @State private var trackIsPlaying = false
+    @State private var trackIsFavorite = false
     @State private var artwork: NSImage?
     @State private var artworkStamp: Date?
     @State private var pendingWidgetReload: Task<Void, Never>?
@@ -478,19 +479,28 @@ struct SettingsView: View {
     /// real size, with the settings above applied as they change. Its buttons are just icons
     /// here.
     private var preview: some View {
+        let isGolden = !trackTitle.isEmpty && trackIsFavorite && goldForFavorites
         let model = WidgetFaceModel(
             date: now, title: trackTitle, artist: trackArtist, isPlaying: trackIsPlaying,
             artwork: backgroundImage == nil ? artwork : nil, cover: nil, customBackground: backgroundImage,
             backgroundBlur: backgroundBlur, backgroundPosX: backgroundPosX, backgroundPosY: backgroundPosY,
             fontSize: fontSize, fontWeight: fontWeight,
             city1Label: city1Label, city1Zone: city1Zone, city2Label: city2Label, city2Zone: city2Zone,
-            growsWhenIdle: growsWhenIdle, uses12Hour: uses12Hour)
+            growsWhenIdle: growsWhenIdle, uses12Hour: uses12Hour,
+            isGolden: isGolden)
         let size = WidgetFace<WidgetControlIcon>.size
         let shape = RoundedRectangle(cornerRadius: WidgetFace<WidgetControlIcon>.cornerRadius, style: .continuous)
         return WidgetFace(model: model) { _, icon in icon }
             .padding(WidgetFace<WidgetControlIcon>.contentMargin)
             .frame(width: size.width, height: size.height)
-            .background { WidgetFaceBackdrop(model: model) }
+            .background {
+                Color.clear
+                    .overlay { WidgetFaceBackdrop(model: model) }
+                    .clipped()
+                    .overlay {
+                        if model.isGolden { WidgetGoldEdge(shape: shape) }
+                    }
+            }
             .clipShape(shape)
             .overlay { shape.strokeBorder(.white.opacity(0.12), lineWidth: 0.5) }
             .shadow(color: .black.opacity(0.25), radius: 10, y: 4)
@@ -518,6 +528,8 @@ struct SettingsView: View {
         if artist != trackArtist { trackArtist = artist }
         let playing = d.bool(forKey: "isPlaying")
         if playing != trackIsPlaying { trackIsPlaying = playing }
+        let favorite = !idle && (d.object(forKey: "trackFavorite") as? Bool ?? d.bool(forKey: "trackGolden"))
+        if favorite != trackIsFavorite { trackIsFavorite = favorite }
         guard let url = SettingsView.artworkURL,
               let stamp = try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
               stamp != artworkStamp else { return }

@@ -630,6 +630,8 @@ final class CoverWallView: NSView {
     private var rowSpecs: [RowSpec] = []
     private var lastFolder: URL?
     private var folderStamp: Date?
+    private var folderWasEmpty = false
+    private var isLoadingCovers = false
     private var loadGeneration = 0
     private var isRunning = false
     private var motionEnabled = true
@@ -669,6 +671,7 @@ final class CoverWallView: NSView {
             // Cancel any in-flight decode and drop tile bitmaps while hidden, keeping
             // `folderStamp` intact so waking with unchanged strips resumes without re-decoding.
             loadGeneration += 1
+            isLoadingCovers = false
             covers = []
         }
         NSAnimationContext.runAnimationGroup { context in
@@ -696,8 +699,10 @@ final class CoverWallView: NSView {
     func reloadCovers(from folder: URL, force: Bool = false) {
         lastFolder = folder
         let stamp = try? folder.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
-        guard force || stamp != folderStamp || (covers.isEmpty && rowSpecs.isEmpty) else { return }
+        if stamp != folderStamp { folderWasEmpty = false }
+        guard force || stamp != folderStamp || (covers.isEmpty && rowSpecs.isEmpty && !folderWasEmpty && !isLoadingCovers) else { return }
         folderStamp = stamp
+        isLoadingCovers = true
         loadGeneration += 1
         let gen = loadGeneration
         Task {
@@ -713,7 +718,10 @@ final class CoverWallView: NSView {
                         .flatMap { CGImageSourceCreateThumbnailAtIndex($0, 0, options as CFDictionary) }
                 }
             }.value
-            guard gen == self.loadGeneration, self.isRunning else { return }
+            guard gen == self.loadGeneration else { return }
+            self.isLoadingCovers = false
+            self.folderWasEmpty = decoded.isEmpty
+            guard self.isRunning else { return }
             self.covers = decoded
             self.rebuild()
         }
@@ -749,7 +757,15 @@ final class CoverWallView: NSView {
     private func rebuild() {
         guard bounds.width > 0, bounds.height > 0 else { return }
         if covers.isEmpty {
-            if let folder = lastFolder { reloadCovers(from: folder, force: true) }
+            if folderWasEmpty {
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                container.sublayers?.forEach { $0.removeFromSuperlayer() }
+                rowSpecs = []
+                CATransaction.commit()
+            } else if !isLoadingCovers, let folder = lastFolder {
+                reloadCovers(from: folder, force: true)
+            }
             return
         }
         builtSize = bounds.size
