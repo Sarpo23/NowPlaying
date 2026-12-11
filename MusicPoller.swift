@@ -69,6 +69,8 @@ class MusicPoller: NSObject {
     private var pollAgain = false          // an event arrived while a poll was in flight
     private var lastTrack: TrackKey?
     private var lastIsPlaying = false
+    /// The player the last published track came from (see `resumingSelfPause`).
+    private var lastTrackSource: Source?
     private var lastIsFavorite = false
     /// Play state the widget optimistically wrote to UserDefaults on a button tap; used only
     /// to skip a duplicate widget reload on resume without suppressing LockScreen/Saver updates.
@@ -500,6 +502,7 @@ class MusicPoller: NSObject {
             didSyncOnce   = true
             lastTrack     = info?.key
             lastIsPlaying = isPlaying
+            lastTrackSource = info?.source
             Self.saveToGroup(info)
             // Only skip the widget reload when a widget Play tap already matched the resumed
             // state (pausing still reloads so the timeline picks up the newly written pausedSince).
@@ -587,7 +590,11 @@ class MusicPoller: NSObject {
     /// accepted cost: a pause pressed outside this app in that same instant is undone too.
     private func resumingSelfPause(_ info: TrackInfo?) -> TrackInfo? {
         let now = Date()
+        // Only Music pauses itself like this, and only the player that was playing counts:
+        // Spotify going back paused to the top of a finished playlist, or Music's paused song
+        // showing up once Spotify is paused or quit, must not start playing by themselves.
         guard let info, !info.isPlaying, lastIsPlaying,
+              info.source == .music, lastTrackSource == .music,
               info.key != lastTrack || now.timeIntervalSince(lastTrackChange) < Self.selfPauseWindow,
               now.timeIntervalSince(lastUserPlayPause) > Self.selfPauseWindow,
               now.timeIntervalSince(lastAutoResume) > Self.selfPauseWindow  // one try per skip
@@ -720,11 +727,15 @@ class MusicPoller: NSObject {
                         }
                     }
                 } else {
-                    // Past the stepped schedule: keep looking once a minute for as long as the
-                    // song is up (it used to stop here and leave the old cover for good).
+                    // Past the stepped schedule: keep looking once a minute while the song
+                    // plays with the screens on (it used to stop here and leave the old cover for
+                    // good). Paused or screens asleep, it waits: the next poll — play pressed,
+                    // screens woken — picks the search up again.
                     let delay = Self.artworkRetryDelays.last ?? 60
                     self.nextArtAttempt = Date().addingTimeInterval(delay)
                     self.artRetryTask?.cancel()
+                    self.artRetryTask = nil
+                    guard self.current?.isPlaying == true, !self.screensAsleep else { return }
                     self.artRetryTask = Task { [weak self] in
                         try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
                         guard !Task.isCancelled else { return }
