@@ -92,6 +92,10 @@ final class LockScreenPlayer {
     /// after going idle, or the saver came up while locked). Locking by hand — the Lock Screen
     /// button or shortcut — keeps the plain lock screen, as the user asked.
     private var lockInvolvedSaver = false
+    /// The displays connected when the Mac locked. A monitor plugged in or pulled out while
+    /// locked counts like a display wake: plain lock screen until unlock (macOS posts no
+    /// sleep/wake for that hand-off, so the card came back on the built-in screen).
+    private var displaysAtLock: Set<CGDirectDisplayID> = []
     private var lastSaverStart: Date?
     private var resyncTimer: Timer?
     private var idleTimer: Timer?
@@ -176,6 +180,11 @@ final class LockScreenPlayer {
                                                object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self, self.isLocked else { return }
+                if !self.isPreview, Self.connectedDisplays() != self.displaysAtLock {
+                    lockLog.notice("displays changed while locked -> plain lock screen")
+                    self.plainLockScreenUntilUnlock = true
+                    self.updateResyncTimer()
+                }
                 self.updateVisibility()
             }
         }
@@ -210,6 +219,13 @@ final class LockScreenPlayer {
         updateVisibility()
     }
 
+    private static func connectedDisplays() -> Set<CGDirectDisplayID> {
+        var ids = [CGDirectDisplayID](repeating: 0, count: 16)
+        var count: UInt32 = 0
+        guard CGGetOnlineDisplayList(16, &ids, &count) == .success else { return [] }
+        return Set(ids.prefix(Int(count)))
+    }
+
     private static func screenIsLocked() -> Bool {
         let session = CGSessionCopyCurrentDictionary() as? [String: Any]
         return session?["CGSSessionScreenIsLocked"] as? Bool ?? false
@@ -218,6 +234,7 @@ final class LockScreenPlayer {
     // MARK: State
 
     private func setLocked(_ locked: Bool) {
+        if locked && !isLocked { displaysAtLock = Self.connectedDisplays() }
         isLocked = locked || isPreview
         if !isLocked {
             plainLockScreenUntilUnlock = false
