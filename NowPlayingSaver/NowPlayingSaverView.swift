@@ -405,11 +405,25 @@ final class SaverBackdropView: NSView {
         // new view doesn't go black and fade up again.
         let key = "\(cover.path)|\(Int(size.width))x\(Int(size.height))"
         if let last = Self.renders[key], overridePoints == nil {
+            // macOS can run two saver views at once in this process; the second to see a new
+            // cover finds it here. If a backdrop is already up, melt to it like any change —
+            // set instantly, it cut over in one frame on whichever view rendered second (11 Dec).
+            let melts = circling.contents != nil && isRunning
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             shadingSize = last.points
             shading.contents = last.shading
-            for field in [circling, mirrored] { field.contents = last.colours }
+            for field in [circling, mirrored] {
+                if melts {
+                    let melt = CATransition()
+                    melt.type = .fade
+                    melt.duration = 1.6
+                    melt.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                    melt.preferredFrameRateRange = CAFrameRateRange(minimum: 15, maximum: 24, preferred: 20)
+                    field.add(melt, forKey: "melt")
+                }
+                field.contents = last.colours
+            }
             CATransaction.commit()
             revealPending = false
             if isRunning {
