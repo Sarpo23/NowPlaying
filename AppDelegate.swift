@@ -1,5 +1,6 @@
 import Cocoa
 import ServiceManagement
+import WidgetKit
 import SwiftUI
 
 class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
@@ -14,6 +15,14 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         poller.start()
         lockScreenPlayer.start()
         screenSaverBridge.start()
+        // On a fresh install the system is still registering the widget when the app first
+        // asks it to reload, and drops the request (chronod: "purging instead") — the widget
+        // stayed grey until a setting changed. Ask again once registration has settled.
+        for delay in [5.0, 20.0, 60.0] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                WidgetCenter.shared.reloadAllTimelines()
+            }
+        }
     }
 
     /// nowplaying://player (a click on the widget's song) brings up the player; anything
