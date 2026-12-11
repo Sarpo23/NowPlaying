@@ -97,7 +97,7 @@ final class LockScreenPlayer {
     /// monitor pulled out while the lid is closed counts like a display wake (closing the lid,
     /// or unplugging with the lid open, does not): plain lock screen until unlock (macOS posts no
     /// sleep/wake for that hand-off, so the card came back on the built-in screen).
-    private var lastDisplays: Set<CGDirectDisplayID> = []
+    private var lastExternalCount = 0
     private var lidWasClosed = false
     private var lastSaverStart: Date?
     private var resyncTimer: Timer?
@@ -187,15 +187,16 @@ final class LockScreenPlayer {
                 // to the built-in screen). Closing the lid, or unplugging with the lid open, keeps
                 // the card. The lid is read from the power manager: a closed MacBook can still be
                 // listed among the online displays.
-                let before = self.lastDisplays
-                let now = Self.connectedDisplays()
+                // Monitors are counted, not followed by ID: macOS renumbers a monitor while the
+                // lid is closed (5 → 8), and an ID that's gone can't say it was external.
+                let before = self.lastExternalCount
+                let now = Self.externalDisplayCount()
                 let lidNow = Self.lidIsClosed()
                 let lidWasClosed = self.lidWasClosed || lidNow
-                self.lastDisplays = now
+                self.lastExternalCount = now
                 self.lidWasClosed = lidNow
-                let externalGone = before.contains { CGDisplayIsBuiltin($0) == 0 && !now.contains($0) }
-                let unpluggedInClamshell = lidWasClosed && externalGone
-                lockLog.notice("displays \(before.sorted(), privacy: .public) -> \(now.sorted(), privacy: .public), lid closed \(lidNow, privacy: .public) (was \(lidWasClosed, privacy: .public))")
+                let unpluggedInClamshell = lidWasClosed && now < before
+                lockLog.notice("external displays \(before, privacy: .public) -> \(now, privacy: .public), lid closed \(lidNow, privacy: .public) (was \(lidWasClosed, privacy: .public))")
                 if !self.isPreview, unpluggedInClamshell {
                     lockLog.notice("displays changed while locked -> plain lock screen")
                     self.plainLockScreenUntilUnlock = true
@@ -235,11 +236,11 @@ final class LockScreenPlayer {
         updateVisibility()
     }
 
-    private static func connectedDisplays() -> Set<CGDirectDisplayID> {
+    private static func externalDisplayCount() -> Int {
         var ids = [CGDirectDisplayID](repeating: 0, count: 16)
         var count: UInt32 = 0
-        guard CGGetOnlineDisplayList(16, &ids, &count) == .success else { return [] }
-        return Set(ids.prefix(Int(count)))
+        guard CGGetOnlineDisplayList(16, &ids, &count) == .success else { return 0 }
+        return ids.prefix(Int(count)).filter { CGDisplayIsBuiltin($0) == 0 }.count
     }
 
     /// The MacBook's lid, as the power manager sees it (AppleClamshellState).
@@ -260,7 +261,7 @@ final class LockScreenPlayer {
     // MARK: State
 
     private func setLocked(_ locked: Bool) {
-        if locked && !isLocked { lastDisplays = Self.connectedDisplays(); lidWasClosed = Self.lidIsClosed() }
+        if locked && !isLocked { lastExternalCount = Self.externalDisplayCount(); lidWasClosed = Self.lidIsClosed() }
         isLocked = locked || isPreview
         if !isLocked {
             plainLockScreenUntilUnlock = false
