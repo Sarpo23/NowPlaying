@@ -3,6 +3,7 @@ import AudioToolbox
 import CoreAudio
 import CoreImage
 import CryptoKit
+import IOKit
 import SwiftUI
 import os.log
 
@@ -97,6 +98,7 @@ final class LockScreenPlayer {
     /// or unplugging with the lid open, does not): plain lock screen until unlock (macOS posts no
     /// sleep/wake for that hand-off, so the card came back on the built-in screen).
     private var lastDisplays: Set<CGDirectDisplayID> = []
+    private var lidWasClosed = false
     private var lastSaverStart: Date?
     private var resyncTimer: Timer?
     private var idleTimer: Timer?
@@ -183,13 +185,17 @@ final class LockScreenPlayer {
                 guard let self, self.isLocked else { return }
                 // Only a monitor unplugged while the lid was closed counts (the picture then jumps
                 // to the built-in screen). Closing the lid, or unplugging with the lid open, keeps
-                // the card.
+                // the card. The lid is read from the power manager: a closed MacBook can still be
+                // listed among the online displays.
                 let before = self.lastDisplays
                 let now = Self.connectedDisplays()
+                let lidNow = Self.lidIsClosed()
+                let lidWasClosed = self.lidWasClosed || lidNow
                 self.lastDisplays = now
-                let lidWasClosed = !before.isEmpty && !before.contains { CGDisplayIsBuiltin($0) != 0 }
+                self.lidWasClosed = lidNow
                 let externalGone = before.contains { CGDisplayIsBuiltin($0) == 0 && !now.contains($0) }
                 let unpluggedInClamshell = lidWasClosed && externalGone
+                lockLog.notice("displays \(before.sorted(), privacy: .public) -> \(now.sorted(), privacy: .public), lid closed \(lidNow, privacy: .public) (was \(lidWasClosed, privacy: .public))")
                 if !self.isPreview, unpluggedInClamshell {
                     lockLog.notice("displays changed while locked -> plain lock screen")
                     self.plainLockScreenUntilUnlock = true
@@ -236,6 +242,16 @@ final class LockScreenPlayer {
         return Set(ids.prefix(Int(count)))
     }
 
+    /// The MacBook's lid, as the power manager sees it (AppleClamshellState).
+    private static func lidIsClosed() -> Bool {
+        let root = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOPMrootDomain"))
+        guard root != 0 else { return false }
+        defer { IOObjectRelease(root) }
+        let value = IORegistryEntryCreateCFProperty(root, "AppleClamshellState" as CFString, kCFAllocatorDefault, 0)?
+            .takeRetainedValue()
+        return (value as? Bool) ?? false
+    }
+
     private static func screenIsLocked() -> Bool {
         let session = CGSessionCopyCurrentDictionary() as? [String: Any]
         return session?["CGSSessionScreenIsLocked"] as? Bool ?? false
@@ -244,7 +260,7 @@ final class LockScreenPlayer {
     // MARK: State
 
     private func setLocked(_ locked: Bool) {
-        if locked && !isLocked { lastDisplays = Self.connectedDisplays() }
+        if locked && !isLocked { lastDisplays = Self.connectedDisplays(); lidWasClosed = Self.lidIsClosed() }
         isLocked = locked || isPreview
         if !isLocked {
             plainLockScreenUntilUnlock = false
