@@ -92,10 +92,11 @@ final class LockScreenPlayer {
     /// after going idle, or the saver came up while locked). Locking by hand — the Lock Screen
     /// button or shortcut — keeps the plain lock screen, as the user asked.
     private var lockInvolvedSaver = false
-    /// The displays connected when the Mac locked. An external monitor pulled out while
-    /// locked counts like a display wake (closing the lid does not): plain lock screen until unlock (macOS posts no
+    /// The displays online, refreshed at lock and on every display change while locked. A
+    /// monitor pulled out while the lid is closed counts like a display wake (closing the lid,
+    /// or unplugging with the lid open, does not): plain lock screen until unlock (macOS posts no
     /// sleep/wake for that hand-off, so the card came back on the built-in screen).
-    private var displaysAtLock: Set<CGDirectDisplayID> = []
+    private var lastDisplays: Set<CGDirectDisplayID> = []
     private var lastSaverStart: Date?
     private var resyncTimer: Timer?
     private var idleTimer: Timer?
@@ -180,11 +181,16 @@ final class LockScreenPlayer {
                                                object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self, self.isLocked else { return }
-                // Only an external monitor going away counts (unplugged): closing the lid takes the
-                // built-in screen offline, and then the card must stay on the monitor.
+                // Only a monitor unplugged while the lid was closed counts (the picture then jumps
+                // to the built-in screen). Closing the lid, or unplugging with the lid open, keeps
+                // the card.
+                let before = self.lastDisplays
                 let now = Self.connectedDisplays()
-                let externalGone = self.displaysAtLock.contains { CGDisplayIsBuiltin($0) == 0 && !now.contains($0) }
-                if !self.isPreview, externalGone {
+                self.lastDisplays = now
+                let lidWasClosed = !before.isEmpty && !before.contains { CGDisplayIsBuiltin($0) != 0 }
+                let externalGone = before.contains { CGDisplayIsBuiltin($0) == 0 && !now.contains($0) }
+                let unpluggedInClamshell = lidWasClosed && externalGone
+                if !self.isPreview, unpluggedInClamshell {
                     lockLog.notice("displays changed while locked -> plain lock screen")
                     self.plainLockScreenUntilUnlock = true
                     self.updateResyncTimer()
@@ -238,7 +244,7 @@ final class LockScreenPlayer {
     // MARK: State
 
     private func setLocked(_ locked: Bool) {
-        if locked && !isLocked { displaysAtLock = Self.connectedDisplays() }
+        if locked && !isLocked { lastDisplays = Self.connectedDisplays() }
         isLocked = locked || isPreview
         if !isLocked {
             plainLockScreenUntilUnlock = false
