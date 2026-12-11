@@ -738,6 +738,11 @@ final class LockScreenPlayer {
         guard !panels.isEmpty else { return }
         // Unlocking clears synchronously: the lock-screen space floats over the desktop too.
         if !isLocked {
+            // Invisible at once, before anything else: ordering the window out of the SkyLight
+            // space alone left its last frame on screen for a moment. (Hiding the whole space
+            // as well made the screen shudder at unlock — 11 Dec — so only the windows go.)
+            panels.forEach { $0.alphaValue = 0 }
+            CATransaction.flush()
             model.isShown = false
             panels.forEach(tearDown)
             panels = []
