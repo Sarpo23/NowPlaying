@@ -3,6 +3,7 @@ import AudioToolbox
 import CoreAudio
 import CoreImage
 import CryptoKit
+import IOKit
 import SwiftUI
 import os.log
 
@@ -92,6 +93,12 @@ final class LockScreenPlayer {
     /// after going idle, or the saver came up while locked). Locking by hand — the Lock Screen
     /// button or shortcut — keeps the plain lock screen, as the user asked.
     private var lockInvolvedSaver = false
+    /// The displays online, refreshed at lock and on every display change while locked. A
+    /// monitor pulled out while the lid is closed counts like a display wake (closing the lid,
+    /// or unplugging with the lid open, does not): plain lock screen until unlock (macOS posts no
+    /// sleep/wake for that hand-off, so the card came back on the built-in screen).
+    private var lastExternalCount = 0
+    private var lidWasClosed = false
     private var lastSaverStart: Date?
     private var resyncTimer: Timer?
     private var idleTimer: Timer?
@@ -176,6 +183,25 @@ final class LockScreenPlayer {
                                                object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self, self.isLocked else { return }
+                // Only a monitor unplugged while the lid was closed counts (the picture then jumps
+                // to the built-in screen). Closing the lid, or unplugging with the lid open, keeps
+                // the card. The lid is read from the power manager: a closed MacBook can still be
+                // listed among the online displays.
+                // Monitors are counted, not followed by ID: macOS renumbers a monitor while the
+                // lid is closed (5 → 8), and an ID that's gone can't say it was external.
+                let before = self.lastExternalCount
+                let now = Self.externalDisplayCount()
+                let lidNow = Self.lidIsClosed()
+                let lidWasClosed = self.lidWasClosed || lidNow
+                self.lastExternalCount = now
+                self.lidWasClosed = lidNow
+                let unpluggedInClamshell = lidWasClosed && now < before
+                lockLog.notice("external displays \(before, privacy: .public) -> \(now, privacy: .public), lid closed \(lidNow, privacy: .public) (was \(lidWasClosed, privacy: .public))")
+                if !self.isPreview, unpluggedInClamshell {
+                    lockLog.notice("displays changed while locked -> plain lock screen")
+                    self.plainLockScreenUntilUnlock = true
+                    self.updateResyncTimer()
+                }
                 self.updateVisibility()
             }
         }
@@ -210,6 +236,23 @@ final class LockScreenPlayer {
         updateVisibility()
     }
 
+    private static func externalDisplayCount() -> Int {
+        var ids = [CGDirectDisplayID](repeating: 0, count: 16)
+        var count: UInt32 = 0
+        guard CGGetOnlineDisplayList(16, &ids, &count) == .success else { return 0 }
+        return ids.prefix(Int(count)).filter { CGDisplayIsBuiltin($0) == 0 }.count
+    }
+
+    /// The MacBook's lid, as the power manager sees it (AppleClamshellState).
+    private static func lidIsClosed() -> Bool {
+        let root = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOPMrootDomain"))
+        guard root != 0 else { return false }
+        defer { IOObjectRelease(root) }
+        let value = IORegistryEntryCreateCFProperty(root, "AppleClamshellState" as CFString, kCFAllocatorDefault, 0)?
+            .takeRetainedValue()
+        return (value as? Bool) ?? false
+    }
+
     private static func screenIsLocked() -> Bool {
         let session = CGSessionCopyCurrentDictionary() as? [String: Any]
         return session?["CGSSessionScreenIsLocked"] as? Bool ?? false
@@ -218,6 +261,7 @@ final class LockScreenPlayer {
     // MARK: State
 
     private func setLocked(_ locked: Bool) {
+        if locked && !isLocked { lastExternalCount = Self.externalDisplayCount(); lidWasClosed = Self.lidIsClosed() }
         isLocked = locked || isPreview
         if !isLocked {
             plainLockScreenUntilUnlock = false
