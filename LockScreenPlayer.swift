@@ -92,8 +92,8 @@ final class LockScreenPlayer {
     /// after going idle, or the saver came up while locked). Locking by hand — the Lock Screen
     /// button or shortcut — keeps the plain lock screen, as the user asked.
     private var lockInvolvedSaver = false
-    /// The displays connected when the Mac locked. A monitor plugged in or pulled out while
-    /// locked counts like a display wake: plain lock screen until unlock (macOS posts no
+    /// The displays connected when the Mac locked. An external monitor pulled out while
+    /// locked counts like a display wake (closing the lid does not): plain lock screen until unlock (macOS posts no
     /// sleep/wake for that hand-off, so the card came back on the built-in screen).
     private var displaysAtLock: Set<CGDirectDisplayID> = []
     private var lastSaverStart: Date?
@@ -180,7 +180,11 @@ final class LockScreenPlayer {
                                                object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self, self.isLocked else { return }
-                if !self.isPreview, Self.connectedDisplays() != self.displaysAtLock {
+                // Only an external monitor going away counts (unplugged): closing the lid takes the
+                // built-in screen offline, and then the card must stay on the monitor.
+                let now = Self.connectedDisplays()
+                let externalGone = self.displaysAtLock.contains { CGDisplayIsBuiltin($0) == 0 && !now.contains($0) }
+                if !self.isPreview, externalGone {
                     lockLog.notice("displays changed while locked -> plain lock screen")
                     self.plainLockScreenUntilUnlock = true
                     self.updateResyncTimer()

@@ -57,7 +57,7 @@ The card shows only when **all** hold (`LockScreenPlayer.updateVisibility`):
    without the ASUS — the user wants the plain lock screen: their own wallpaper, no card, no
    cover, like waking from a manual sleep. (Hiding the *saver's* content after a sleep was tried
    on 23 Nov and reverted — kept in `git stash`; only this lock-screen rule stayed.)
-   **A monitor plugged in or pulled out while locked counts the same** (`displaysAtLock`, 11 Dec):
+   **An external monitor pulled out while locked counts the same** (closing the lid while locked does NOT — the card stays on the monitor) (`displaysAtLock`, 11 Dec):
    unplugging the ASUS in clamshell hands over to the built-in screen without any sleep/wake
    notification, and the card was showing there.
 
