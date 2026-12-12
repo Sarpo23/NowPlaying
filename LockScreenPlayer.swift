@@ -506,8 +506,9 @@ final class LockScreenPlayer {
             model.position     = progress.position
             model.duration     = progress.duration
             model.positionDate = Date()
-            model.isFavorite   = progress.favorite
-            if let favorite = progress.favorite { model.isGolden = MusicPoller.showsGold(favorite: favorite) }
+            let favorite = poller.favoriteOverride(for: poller.current?.key) ?? progress.favorite
+            model.isFavorite   = favorite
+            if let favorite { model.isGolden = MusicPoller.showsGold(favorite: favorite) }
         }
     }
 

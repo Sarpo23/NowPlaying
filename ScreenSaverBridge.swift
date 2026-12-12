@@ -310,7 +310,7 @@ final class ScreenSaverBridge {
                 "isPlaying": info.isPlaying,
                 "source": info.source.rawValue,
                 // Starred songs show in gold (the saver's halo, glow and bar).
-                "golden": MusicPoller.showsGold(favorite: progress?.favorite ?? info.isFavorite),
+                "golden": MusicPoller.showsGold(favorite: poller.favoriteOverride(for: info.key) ?? progress?.favorite ?? info.isFavorite),
                 "output": output,
                 "position": progress?.position ?? 0,
                 "duration": progress?.duration ?? 0,
