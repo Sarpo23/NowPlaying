@@ -23,6 +23,7 @@ private final class SkyLightSpace {
     private typealias SpaceSetAbsoluteLevel = @convention(c) (Int32, UInt64, Int32) -> Int32
     private typealias ShowSpaces = @convention(c) (Int32, CFArray) -> Int32
     private typealias AddWindowsAndRemoveFromSpaces = @convention(c) (Int32, UInt64, CFArray, Int32) -> Int32
+    private typealias SetWindowAlpha = @convention(c) (Int32, UInt32, Float) -> Int32
 
     /// kSLSSpaceAbsoluteLevelNotificationCenterAtScreenLock: where the system's own lock-screen
     /// notifications live — just above the lock screen itself (300), and still clickable.
@@ -31,6 +32,7 @@ private final class SkyLightSpace {
     private let connection: Int32
     private let space: UInt64
     private let addWindows: AddWindowsAndRemoveFromSpaces
+    private let setWindowAlpha: SetWindowAlpha?
 
     init?() {
         guard let lib = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_LAZY)
@@ -50,6 +52,7 @@ private final class SkyLightSpace {
         connection = mainConnection()
         space = create(connection, 1, 0)
         addWindows = add
+        setWindowAlpha = symbol("SLSSetWindowAlpha", as: SetWindowAlpha.self)
         let levelErr = setLevel(connection, space, Self.lockScreenLevel)
         let showErr = show(connection, [NSNumber(value: space)] as CFArray)
         lockLog.notice("SkyLight space \(self.space, privacy: .public) on connection \(self.connection, privacy: .public) (setLevel \(levelErr, privacy: .public), show \(showErr, privacy: .public))")
@@ -60,6 +63,18 @@ private final class SkyLightSpace {
     func adopt(_ window: NSWindow) {
         let err = addWindows(connection, space, [NSNumber(value: window.windowNumber)] as CFArray, 7)
         lockLog.notice("moved window \(window.windowNumber, privacy: .public) to lock-screen space (err \(err, privacy: .public))")
+    }
+
+    /// Sets the window's alpha straight in the window server. `NSWindow.alphaValue` rides along
+    /// with the app's Core Animation commit, and when the card had just been touched (hover or
+    /// click animations running), some unlocks left that commit behind a WindowServer render
+    /// fence that timed out after 0.5 s — the card stayed on the desktop that long (12 Dec).
+    @discardableResult
+    func hideNow(_ window: NSWindow) -> Bool {
+        guard let setWindowAlpha, window.windowNumber > 0 else { return false }
+        let err = setWindowAlpha(connection, UInt32(window.windowNumber), 0)
+        lockLog.notice("server alpha 0 for window \(window.windowNumber, privacy: .public) (err \(err, privacy: .public))")
+        return err == 0
     }
 }
 
@@ -120,6 +135,11 @@ final class LockScreenPlayer {
     private var pendingRemoteVolume: Double?
     private var isApplyingRemoteVolume = false
     private var hideTask: Task<Void, Never>?
+    private var saverStopTask: Task<Void, Never>?
+    /// Panels already hidden (`alphaValue = 0`, ordered out), kept alive briefly so their
+    /// Core Animation contexts finish committing before SwiftUI views and windows are torn down
+    /// (destroying them in the same turn stalled WindowServer for ~0.5 s on unsignalled fences).
+    private var retiringPanels: [NSPanel] = []
     /// While the saver is up: when it started, and a light watch for the input that dismisses it.
     private var saverStartedAt: Date?
     private var saverWatchTimer: Timer?
@@ -168,6 +188,14 @@ final class LockScreenPlayer {
         dnc.addObserver(forName: Notification.Name("com.apple.screenIsUnlocked"), object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.setLocked(false) }
         }
+        // Posted by loginwindow as soon as authentication lowers the lock-screen shield space
+        // (several ms before `screenIsUnlocked`), so the card disappears right with the lock UI.
+        dnc.addObserver(forName: Notification.Name("com.apple.shieldWindowLowered"), object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.isLocked, !self.isPreview else { return }
+                self.setLocked(false)
+            }
+        }
         // While the screen saver runs it is the lock screen's backdrop, with this panel on top;
         // its buttons come back once the saver gives way to the regular lock screen.
         dnc.addObserver(forName: Notification.Name("com.apple.screensaver.didstart"), object: nil, queue: .main) { [weak self] _ in
@@ -175,7 +203,7 @@ final class LockScreenPlayer {
         }
         for name in ["com.apple.screensaver.willstop", "com.apple.screensaver.didstop", "samuel.NowPlaying.saverDidStop"] {
             dnc.addObserver(forName: Notification.Name(name), object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.setSaverRunning(false) }
+                MainActor.assumeIsolated { self?.handleSaverStopNotification() }
             }
         }
         // Monitors come and go (or sleep) while locked: keep one card per display.
@@ -215,7 +243,9 @@ final class LockScreenPlayer {
         }
 
         trackDidChange(poller.current)
-        setLocked(isPreview || Self.screenIsLocked())
+        let initiallyLocked = isPreview || Self.screenIsLocked()
+        setLocked(initiallyLocked)
+        if !initiallyLocked { updateVisibility() }
     }
 
     private func setScreensAsleep(_ asleep: Bool) {
@@ -261,16 +291,25 @@ final class LockScreenPlayer {
     // MARK: State
 
     private func setLocked(_ locked: Bool) {
-        if locked && !isLocked { lastExternalCount = Self.externalDisplayCount(); lidWasClosed = Self.lidIsClosed() }
-        isLocked = locked || isPreview
+        let next = locked || isPreview
+        guard next != isLocked else { return }
+        if next { lastExternalCount = Self.externalDisplayCount(); lidWasClosed = Self.lidIsClosed() }
+        isLocked = next
         if !isLocked {
             plainLockScreenUntilUnlock = false
             lockInvolvedSaver = false
+            // Stop saver timers without animating `model.hidesControls` on the live card just
+            // before `hide()` orders it out (that resize created unsignalled WindowServer fences).
+            cancelSaverWatch()
+            if panels.isEmpty, retiringPanels.isEmpty, model.hidesControls {
+                var tx = Transaction()
+                tx.disablesAnimations = true
+                withTransaction(tx) { model.hidesControls = false }
+            }
         } else if model.hidesControls || lastSaverStart.map({ Date().timeIntervalSince($0) < 5 }) == true {
             // The saver's "started" note arrives just before the lock's.
             lockInvolvedSaver = true
         }
-        if !isLocked { setSaverRunning(false) }
         updateResyncTimer()
         updateVisibility()
     }
@@ -303,7 +342,37 @@ final class LockScreenPlayer {
         }
     }
 
+    private func cancelSaverWatch() {
+        saverStopTask?.cancel()
+        saverStopTask = nil
+        saverWatchTimer?.invalidate()
+        saverWatchTimer = nil
+        saverStartedAt = nil
+    }
+
+    /// On unlock, macOS posts `screensaver.willstop`/`didstop` ~10 ms before `screenIsUnlocked`.
+    /// Starting a control-bar expand animation in that gap dirties the hosting view right as the
+    /// card is torn down, stalling WindowServer on render fences. Wait briefly while locked so a
+    /// real unlock skips the animation entirely, while any non-unlock stop still reveals controls.
+    private func handleSaverStopNotification() {
+        guard isLocked, !isPreview else {
+            setSaverRunning(false)
+            return
+        }
+        saverWatchTimer?.invalidate()
+        saverWatchTimer = nil
+        saverStartedAt = nil
+        saverStopTask?.cancel()
+        saverStopTask = Task {
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            guard !Task.isCancelled, self.isLocked, !self.screensAsleep else { return }
+            self.setSaverRunning(false)
+        }
+    }
+
     private func setSaverRunning(_ running: Bool) {
+        saverStopTask?.cancel()
+        saverStopTask = nil
         if running {
             lastSaverStart = Date()
             // The saver shows this (paused) song, so the play key should resume it.
@@ -319,9 +388,18 @@ final class LockScreenPlayer {
         saverStartedAt = running ? Date() : nil
         if running, !screensAsleep { watchForSaverDismissal() }
         if running { closeOverlays() }   // sheets go with the buttons
+        // While unlocked panels are retiring off screen, leave `model` untouched until `retire`
+        // resets it cleanly so a late `saverDidStop` from the dying saver host never dirties them.
+        if !running, panels.isEmpty, !retiringPanels.isEmpty { return }
         guard running != model.hidesControls else { return }
         lockLog.notice("saver running \(running, privacy: .public) -> controls \(running ? "hidden" : "shown", privacy: .public)")
-        withAnimation(.smooth(duration: 0.4)) { model.hidesControls = running }
+        if !panels.isEmpty {
+            withAnimation(.smooth(duration: 0.4)) { model.hidesControls = running }
+        } else {
+            var tx = Transaction()
+            tx.disablesAnimations = true
+            withTransaction(tx) { model.hidesControls = running }
+        }
     }
 
     /// While locked, macOS posts "saver stopped" only at unlock, so a mouse move or key press
@@ -672,8 +750,9 @@ final class LockScreenPlayer {
                 if !isPreview { skyLight?.adopt(panel) }
             }
         } else if !shows, !outputCatchers.isEmpty {
-            outputCatchers.forEach { $0.orderOut(nil); $0.contentView = nil }
+            let catchers = outputCatchers
             outputCatchers = []
+            retire(catchers, resetModelWhenIdle: false)
         }
     }
 
@@ -702,6 +781,18 @@ final class LockScreenPlayer {
     private func show() {
         hideTask?.cancel()
         hideTask = nil
+        // If a previous unlock happened moments ago and its staged cleanup hasn't reset `model`
+        // yet, reset quietly before building new panels so the fresh card fades in cleanly.
+        if panels.isEmpty, model.isShown {
+            var tx = Transaction()
+            tx.disablesAnimations = true
+            withTransaction(tx) {
+                model.isShown = false
+                model.showsOutputs = false
+                model.showsUpNext = false
+                if saverStartedAt == nil { model.hidesControls = false }
+            }
+        }
         // Covers aren't decoded while unlocked (to save power), so a song picked since the last
         // lock still has the old cover here. Wait for the new one before the card first appears
         // instead of showing the old song's cover and switching a moment later.
@@ -719,7 +810,11 @@ final class LockScreenPlayer {
             loadArtworkIfChanged()
         }
         let screens = NSScreen.screens
-        while panels.count > screens.count { tearDown(panels.removeLast()) }
+        if panels.count > screens.count {
+            let extra = Array(panels.suffix(panels.count - screens.count))
+            panels.removeLast(extra.count)
+            retire(extra, resetModelWhenIdle: false)
+        }
         while panels.count < screens.count { panels.append(makePanel()) }
         for (panel, screen) in zip(panels, screens) {
             position(panel, on: screen)
@@ -734,34 +829,90 @@ final class LockScreenPlayer {
     private func hide() {
         hideTask?.cancel()
         hideTask = nil
-        closeOverlays()
-        guard !panels.isEmpty else { return }
-        // Unlocking clears synchronously: the lock-screen space floats over the desktop too.
-        if !isLocked {
-            // Invisible at once, before anything else: ordering the window out of the SkyLight
-            // space alone left its last frame on screen for a moment. (Hiding the whole space
-            // as well made the screen shudder at unlock — 11 Dec — so only the windows go.)
-            panels.forEach { $0.alphaValue = 0 }
-            CATransaction.flush()
-            model.isShown = false
-            panels.forEach(tearDown)
+        // Unlocking (or sleeping displays) clears the windows at once without dirtying or
+        // tearing down the SwiftUI hosting view in the same turn: mutating `model` + setting
+        // `contentView = nil` + deallocating `NSPanel` synchronously left uncommitted render
+        // seeds/fences in WindowServer, causing four 100 ms `synchronize timed out` stalls and
+        // a 500 ms `timed out fence` hitch right during macOS's unlock fade.
+        if !isLocked || screensAsleep {
+            if !outputCatchers.isEmpty {
+                let catchers = outputCatchers
+                outputCatchers = []
+                retire(catchers, resetModelWhenIdle: false)
+            }
+            guard !panels.isEmpty else { return }
+            let gone = panels
             panels = []
+            retire(gone, resetModelWhenIdle: true)
             return
         }
+        closeOverlays()
+        guard !panels.isEmpty else { return }
         withAnimation(.smooth(duration: 0.25)) { model.isShown = false }
         hideTask = Task {
             try? await Task.sleep(nanoseconds: 300_000_000)
             guard !Task.isCancelled else { return }
-            panels.forEach(tearDown)
+            let gone = panels
             panels = []
+            retire(gone, resetModelWhenIdle: true)
         }
     }
 
-    /// Tears the view down too: a hidden SwiftUI view keeps its animations and timers running,
-    /// which cost ~20 % CPU for as long as music played on an unlocked Mac.
-    private func tearDown(_ panel: NSPanel) {
-        panel.orderOut(nil)
-        panel.contentView = nil
+    /// Makes `gone` transparent at once (both Core Animation layer opacity and WindowServer alpha)
+    /// *without* calling `orderOut(nil)` in the same turn: `orderOut` on a Liquid Glass window
+    /// acquires SkyBridge fences that occasionally timed out (0.5 s) while the progress bar was
+    /// ticking, holding even `alphaValue = 0` back and leaving the card visible for ~0.25 s on
+    /// the unlocked desktop. Once the card is invisible and unlock has settled, its timers are
+    /// stopped first, then the idle window is ordered out, detached, and released in stages.
+    private func retire(_ gone: [NSPanel], resetModelWhenIdle: Bool) {
+        guard !gone.isEmpty else { return }
+        retiringPanels.append(contentsOf: gone)
+        // Hidden in the window server only; nothing else about the window or its content changes
+        // in this turn. Making it ignore the mouse while the pointer is over the card (it just
+        // was touched) sends mouseExited to the buttons and progress bar, whose hover
+        // animations then commit in the middle of macOS's unlock, and those unlocks stalled the
+        // screen for 0.5 s on render fences (12 Dec). So the rest waits until unlock settled.
+        let hiddenByServer = !isPreview && gone.allSatisfy { skyLight?.hideNow($0) == true }
+        func finishHiding() {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            for panel in gone {
+                panel.ignoresMouseEvents = true
+                panel.contentView?.layer?.opacity = 0
+                panel.contentView?.superview?.layer?.opacity = 0
+                panel.alphaValue = 0
+            }
+            CATransaction.commit()
+            CATransaction.flush()
+        }
+        if !hiddenByServer { finishHiding() }
+        Task {
+            if hiddenByServer {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                finishHiding()
+            }
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            if resetModelWhenIdle, self.panels.isEmpty {
+                var tx = Transaction()
+                tx.disablesAnimations = true
+                withTransaction(tx) {
+                    self.model.isShown = false
+                    self.model.showsOutputs = false
+                    self.model.showsUpNext = false
+                    if self.saverStartedAt == nil { self.model.hidesControls = false }
+                }
+            }
+            try? await Task.sleep(nanoseconds: 150_000_000)
+            for panel in gone {
+                panel.orderOut(nil)
+            }
+            try? await Task.sleep(nanoseconds: 200_000_000)
+            for panel in gone {
+                panel.contentView = nil
+            }
+            try? await Task.sleep(nanoseconds: 200_000_000)
+            self.retiringPanels.removeAll { candidate in gone.contains(where: { $0 === candidate }) }
+        }
     }
 
     private func makePanel() -> NSPanel {
