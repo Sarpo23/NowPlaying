@@ -498,7 +498,8 @@ class MusicPoller: NSObject {
         nothingPlayingSince = nil
         stopGraceTask?.cancel()
         stopGraceTask = nil
-        let info = resumingSelfPause(info)
+        var info = resumingSelfPause(info)
+        if let pending = favoriteOverride(for: info?.key) { info?.isFavorite = pending }
         current = info
 
         // 1. Track metadata first. The lock screen and the screen saver get it right away;
@@ -1154,22 +1155,57 @@ class MusicPoller: NSObject {
     }
 
     /// Marks or unmarks the current Music track as a favourite.
+    /// The user's last star tap, honoured until Music agrees or the wait runs out. Starring a
+    /// streamed song makes Music add it to the library first, which takes a few seconds; reads
+    /// in between still said "not a favourite", and the gold glow came and went until the star
+    /// was tapped a second time (12 Dec).
+    private var pendingFavorite: (key: TrackKey, value: Bool, until: Date)?
+    private var favoriteTask: Task<Void, Never>?
+
+    /// The pending star tap for `key`, if any — wins over what Music reports meanwhile.
+    func favoriteOverride(for key: TrackKey?) -> Bool? {
+        guard let pending = pendingFavorite, pending.key == key, Date() < pending.until else { return nil }
+        return pending.value
+    }
+
     func setFavorite(_ favorite: Bool) {
-        guard lastSource == .music, Self.isRunning(.music) else { return }
-        if var updated = current, updated.source == .music {
-            updated.isFavorite = favorite
-            current = updated
-            lastIsFavorite = favorite
-            Self.saveToGroup(updated)
-            reloadWidget()
+        guard lastSource == .music, Self.isRunning(.music),
+              var updated = current, updated.source == .music else { return }
+        let key = updated.key
+        pendingFavorite = (key, favorite, Date().addingTimeInterval(20))
+        updated.isFavorite = favorite
+        current = updated
+        lastIsFavorite = favorite
+        Self.saveToGroup(updated)
+        reloadWidget()
+        updateHandlers.forEach { $0(self.current) }
+
+        // Only ever touches the song that was tapped, even if Music has moved on meanwhile.
+        func quoted(_ text: String) -> String {
+            "\"" + text.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\""
         }
-        Task.detached(priority: .userInitiated) {
-            _ = MusicPoller.runAppleScript("tell application \"Music\" to set favorited of current track to \(favorite)")
-            await MainActor.run { [weak self] in
-                guard let self else { return }
-                self.updateHandlers.forEach { $0(self.current) }
-                self.poll()
+        let sameSong = "name of current track is \(quoted(key.title)) and artist of current track is \(quoted(key.artist))"
+        let setScript = "tell application \"Music\" to if \(sameSong) then set favorited of current track to \(favorite)"
+        let readScript = "tell application \"Music\" to if \(sameSong) then return (favorited of current track as string)"
+        let wanted = favorite ? "true" : "false"
+        favoriteTask?.cancel()
+        favoriteTask = Task { [weak self] in
+            var confirmed = false
+            // Ask, then check every 2 s for up to 16 s; ask again twice in case Music dropped it.
+            for attempt in 0..<8 {
+                if [0, 2, 5].contains(attempt) {
+                    _ = await Task.detached(priority: .userInitiated) { MusicPoller.runAppleScript(setScript) }.value
+                }
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                guard !Task.isCancelled else { return }
+                let state = await Task.detached(priority: .userInitiated) { MusicPoller.runAppleScript(readScript) }.value
+                if state == wanted { confirmed = true; break }
+                if state == nil || state?.isEmpty == true { break }   // song changed or Music gone
             }
+            guard let self else { return }
+            playbackLog.notice("favourite \(favorite, privacy: .public) \(confirmed ? "confirmed" : "not confirmed", privacy: .public) by Music")
+            self.pendingFavorite = nil
+            self.poll()   // Music's own word from here on
         }
     }
 
