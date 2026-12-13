@@ -251,7 +251,8 @@ struct WidgetFaceLarge<Control: View>: View {
         let clocks = VStack(spacing: gap) {
             WidgetClock(model: model, zone: model.city1Zone, city: model.city1Label, size: size, labelSize: 12)
             Capsule()
-                .fill(model.isGolden ? WidgetFaceModel.goldDeep.opacity(0.6) : Color.white.opacity(0.25))
+                .fill(model.isRed ? WidgetFaceModel.redDeep.opacity(0.6)
+                      : model.isGolden ? WidgetFaceModel.goldDeep.opacity(0.6) : Color.white.opacity(0.25))
                 .frame(width: 120, height: 1.5)
             WidgetClock(model: model, zone: model.city2Zone, city: model.city2Label, size: size, labelSize: 12)
         }
