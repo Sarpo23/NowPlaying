@@ -281,13 +281,27 @@ struct WidgetLargeCoverBackdrop: View {
             .clipped()
             .overlay {
                 VStack(spacing: 0) {
-                    LinearGradient(colors: [.black.opacity(0.7), .clear], startPoint: .top, endPoint: .bottom)
-                        .frame(height: 130)
+                    WidgetLargeClockShade(strength: 0.8)
                     Spacer(minLength: 0)
                     LinearGradient(colors: [.clear, .black.opacity(0.8)], startPoint: .top, endPoint: .bottom)
                         .frame(height: 130)
                 }
             }
+    }
+}
+
+/// A soft dark fade behind the large face's clocks, so they read over a light cover.
+struct WidgetLargeClockShade: View {
+    var strength: Double = 0.65
+
+    var body: some View {
+        LinearGradient(stops: [.init(color: .black.opacity(strength), location: 0),
+                               .init(color: .black.opacity(strength * 0.5), location: 0.55),
+                               .init(color: .clear, location: 1)],
+                       startPoint: .top, endPoint: .bottom)
+            .frame(height: 150)
+            .frame(maxHeight: .infinity, alignment: .top)
+            .allowsHitTesting(false)
     }
 }
 
