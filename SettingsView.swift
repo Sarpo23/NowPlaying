@@ -91,6 +91,7 @@ struct SettingsView: View {
     @State private var fontWeight: String
     @State private var growsWhenIdle: Bool
     @State private var uses12Hour: Bool
+    @State private var largeFullCover: Bool
     @State private var idleMinutes: Int
     @State private var city1Label: String
     @State private var city1Zone: String
@@ -153,6 +154,7 @@ struct SettingsView: View {
         _fontWeight = State(wrappedValue: d.string(forKey: "clockFontWeight") ?? "light")
         _growsWhenIdle = State(wrappedValue: (d.object(forKey: WidgetFaceModel.growsWhenIdleKey) as? Bool) ?? true)
         _uses12Hour = State(wrappedValue: d.bool(forKey: WidgetFaceModel.uses12HourKey))
+        _largeFullCover = State(wrappedValue: d.bool(forKey: WidgetFaceModel.largeFullCoverKey))
         _idleMinutes = State(wrappedValue: Int(MusicPoller.idleAfter / 60))
         _city1Label = State(wrappedValue: d.string(forKey: "city1Label") ?? "BER")
         _city1Zone  = State(wrappedValue: d.string(forKey: "city1Zone")  ?? "Europe/Berlin")
@@ -276,6 +278,21 @@ struct SettingsView: View {
 
                     Toggle("12-hour time", isOn: $uses12Hour)
                         .onChange(of: uses12Hour) { _, _ in save() }
+                }
+
+                Section {
+                    Picker("Large widget", selection: $largeFullCover) {
+                        Text("Card").tag(false)
+                        Text("Full").tag(true)
+                    }
+                    .pickerStyle(.segmented)
+                    .onChange(of: largeFullCover) { _, _ in save(immediateReload: true) }
+                } footer: {
+                    Text(largeFullCover
+                         ? "The cover fills the whole large widget, with the clocks and the song over it."
+                         : "The clocks on top and the cover as a card below, with the song over it.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
                 }
 
                 Section("Cities") {
@@ -612,6 +629,7 @@ struct SettingsView: View {
         d.set(fontWeight,     forKey: "clockFontWeight")
         d.set(growsWhenIdle,  forKey: WidgetFaceModel.growsWhenIdleKey)
         d.set(uses12Hour,     forKey: WidgetFaceModel.uses12HourKey)
+        d.set(largeFullCover, forKey: WidgetFaceModel.largeFullCoverKey)
         d.set(city1Label,     forKey: "city1Label")
         d.set(city1Zone,      forKey: "city1Zone")
         d.set(city2Label,     forKey: "city2Label")

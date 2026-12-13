@@ -44,6 +44,9 @@ struct WidgetFaceModel {
     var isRed: Bool = false
     static let redLight = Color(red: 1.0, green: 0.5, blue: 0.5)
     static let redDeep = Color(red: 0.82, green: 0.16, blue: 0.24)
+    /// The large face shows the cover filling the whole widget (its background) instead of as
+    /// a card under the clocks. Chosen in Settings.
+    var largeFullCover: Bool = false
 
     /// The gold of the lock screen and saver (`CoverGlow.gold`), in two tones for a sheen.
     static let goldLight = Color(red: 1.0, green: 0.86, blue: 0.5)
@@ -56,6 +59,8 @@ struct WidgetFaceModel {
     static let growsWhenIdleKey = "clockGrowsWhenIdle"
     /// Group-defaults key for `uses12Hour` (off unless set otherwise).
     static let uses12HourKey = "clock12Hour"
+    /// Group-defaults key for `largeFullCover` (off: the cover card).
+    static let largeFullCoverKey = "largeWidgetFullCover"
 
     /// A song paused for longer than the idle time chosen in Settings isn't "now playing" any
     /// more: the faces drop it and give its room to the clocks, as the screen saver and the
@@ -138,36 +143,53 @@ struct WidgetFace<Control: View>: View {
 
 // MARK: - Large
 
-/// The two clocks on top, and under them the album cover as a picture, with the song and its
-/// buttons.
+/// The two clocks on top, and under them the album cover as a wide card with the song and its
+/// buttons over its lower edge — or, with `largeFullCover`, the cover filling the whole widget
+/// (drawn by `WidgetLargeCoverBackdrop` as the widget's background) with the clocks at the top
+/// and the song at the bottom. While macOS shows desktop widgets see-through (an app in
+/// front), pictures turn into flat grey blocks, so the cover goes and the clocks grow, one
+/// above the other, to fill its place; the song and its buttons stay at the bottom.
 struct WidgetFaceLarge<Control: View>: View {
     let model: WidgetFaceModel
     var clocksLink: URL?
     var songLink: URL?
+    /// The widget is shown see-through (no background, pictures in grey).
+    var seeThrough = false
     @ViewBuilder let control: (WidgetControl, WidgetControlIcon) -> Control
 
     var body: some View {
         VStack(spacing: 0) {
-            if model.hasSong {
+            if model.hasSong, seeThrough {
+                Spacer(minLength: 0)
+                stackedClocks(size: 66, gap: 10)
+                Spacer(minLength: 8)
+                songRow
+                    .padding(.horizontal, 6)
+                    .padding(.bottom, 2)
+            } else if model.hasSong, model.largeFullCover {
                 WidgetClocksRow(model: model, link: clocksLink)
-                    .padding(.top, 10)
-                Spacer(minLength: 10)
-                cover
-                Spacer(minLength: 10)
-                WidgetSongText(model: model, link: songLink, alignment: .center, titleSize: 13, artistSize: 11)
-                    .padding(.horizontal, 12)
-                HStack(spacing: 10) {
-                    control(.previous, WidgetControlIcon(symbol: "backward.fill", size: 15, opacity: 0.85, width: 40))
-                    control(.playPause, WidgetControlIcon(symbol: model.isPlaying ? "pause.fill" : "play.fill",
-                                                          size: 22, opacity: 1, width: 44))
-                    control(.next, WidgetControlIcon(symbol: "forward.fill", size: 15, opacity: 0.85, width: 40))
+                    .padding(.top, 4)
+                // The cover behind is the background: a click on it brings up the player.
+                Group {
+                    if let songLink {
+                        Link(destination: songLink) { Color.clear.contentShape(Rectangle()) }
+                    } else {
+                        Color.clear
+                    }
                 }
-                .padding(.top, 4)
+                songRow
+                    .padding(.leading, 6)
+                    .padding(.bottom, 2)
+            } else if model.hasSong {
+                WidgetClocksRow(model: model, link: clocksLink)
+                    .padding(.top, 6)
+                    .padding(.bottom, 12)
+                coverCard
             } else if model.growsWhenIdle {
                 // No song: the clocks take the whole face, one above the other, far larger
                 // than they could ever be side by side.
                 Spacer()
-                stackedClocks
+                stackedClocks(size: 84, gap: 14)
                 Spacer()
             } else {
                 Spacer()
@@ -177,14 +199,61 @@ struct WidgetFaceLarge<Control: View>: View {
         }
     }
 
+    /// The title and artist, with the three buttons beside them.
+    private var songRow: some View {
+        HStack(alignment: .center, spacing: 6) {
+            WidgetSongText(model: model, link: songLink, titleSize: 14, artistSize: 11)
+            Spacer(minLength: 4)
+            HStack(spacing: 2) {
+                control(.previous, WidgetControlIcon(symbol: "backward.fill", size: 13, opacity: 0.85))
+                control(.playPause, WidgetControlIcon(symbol: model.isPlaying ? "pause.fill" : "play.fill",
+                                                      size: 18, opacity: 1))
+                control(.next, WidgetControlIcon(symbol: "forward.fill", size: 13, opacity: 0.85))
+            }
+        }
+    }
+
+    /// The cover filling the width, darkened toward the bottom where the song sits on it.
     @ViewBuilder
-    private var stackedClocks: some View {
-        let clocks = VStack(spacing: 14) {
-            WidgetClock(model: model, zone: model.city1Zone, city: model.city1Label, size: 84, labelSize: 12)
+    private var coverCard: some View {
+        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+        ZStack(alignment: .bottom) {
+            if let picture = model.cover {
+                let image = Color.clear
+                    .overlay {
+                        Image(nsImage: picture)
+                            .resizable()
+                            .interpolation(.high)
+                            .aspectRatio(contentMode: .fill)
+                    }
+                    .clipped()
+                if let songLink {
+                    Link(destination: songLink) { image }
+                } else {
+                    image
+                }
+            }
+            LinearGradient(colors: [.clear, .black.opacity(0.75)], startPoint: .center, endPoint: .bottom)
+                .allowsHitTesting(false)
+            songRow
+                .padding(.leading, 12)
+                .padding(.trailing, 4)
+                .padding(.bottom, 6)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .clipShape(shape)
+        .overlay { shape.strokeBorder(.white.opacity(0.14), lineWidth: 0.5) }
+        .shadow(color: .black.opacity(0.35), radius: 10, y: 5)
+    }
+
+    @ViewBuilder
+    private func stackedClocks(size: CGFloat, gap: CGFloat) -> some View {
+        let clocks = VStack(spacing: gap) {
+            WidgetClock(model: model, zone: model.city1Zone, city: model.city1Label, size: size, labelSize: 12)
             Capsule()
-                .fill(Color.white.opacity(0.25))
+                .fill(model.isGolden ? WidgetFaceModel.goldDeep.opacity(0.6) : Color.white.opacity(0.25))
                 .frame(width: 120, height: 1.5)
-            WidgetClock(model: model, zone: model.city2Zone, city: model.city2Label, size: 84, labelSize: 12)
+            WidgetClock(model: model, zone: model.city2Zone, city: model.city2Label, size: size, labelSize: 12)
         }
         if let clocksLink {
             Link(destination: clocksLink) { clocks }
@@ -192,25 +261,32 @@ struct WidgetFaceLarge<Control: View>: View {
             clocks
         }
     }
+}
 
-    @ViewBuilder
-    private var cover: some View {
-        if let picture = model.cover {
-            let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
-            let image = Image(nsImage: picture)
-                .resizable()
-                .interpolation(.high)
-                .aspectRatio(contentMode: .fill)
-                .frame(width: 144, height: 144)
-                .clipShape(shape)
-                .overlay { shape.strokeBorder(.white.opacity(0.14), lineWidth: 0.5) }
-                .shadow(color: .black.opacity(0.35), radius: 10, y: 5)
-            if let songLink {
-                Link(destination: songLink) { image }
-            } else {
-                image
+/// The large face's full-cover background: the cover, sharp, filling the widget, darkened at
+/// the top and bottom so the clocks and the song read over it. As the widget's container
+/// background, macOS drops it on its own when it shows widgets see-through.
+struct WidgetLargeCoverBackdrop: View {
+    let cover: NSImage
+
+    var body: some View {
+        Color.clear
+            .overlay {
+                Image(nsImage: cover)
+                    .resizable()
+                    .interpolation(.high)
+                    .aspectRatio(contentMode: .fill)
             }
-        }
+            .clipped()
+            .overlay {
+                VStack(spacing: 0) {
+                    LinearGradient(colors: [.black.opacity(0.7), .clear], startPoint: .top, endPoint: .bottom)
+                        .frame(height: 130)
+                    Spacer(minLength: 0)
+                    LinearGradient(colors: [.clear, .black.opacity(0.8)], startPoint: .top, endPoint: .bottom)
+                        .frame(height: 130)
+                }
+            }
     }
 }
 

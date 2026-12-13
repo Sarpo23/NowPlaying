@@ -214,7 +214,7 @@ struct NowPlayingProvider: TimelineProvider {
         }
         // Only the large face shows the sharp cover, and only when a song is actually up.
         let cover: NSImage? = (family == .systemLarge && !title.isEmpty)
-            ? artURL.flatMap { decodeSmall($0, maxEdge: 320) } : nil
+            ? artURL.flatMap { decodeSmall($0, maxEdge: 640) } : nil
         let size = d?.double(forKey: "clockFontSize") ?? 0
         return WidgetFaceModel(
             date: date,
@@ -238,7 +238,8 @@ struct NowPlayingProvider: TimelineProvider {
             // paused too).
             isGolden: !title.isEmpty && (d?.bool(forKey: "trackGolden") ?? false),
             showsTrophy: d?.bool(forKey: "trackTrophy") ?? false,
-            isRed: !title.isEmpty && (d?.bool(forKey: "trackRed") ?? false))
+            isRed: !title.isEmpty && (d?.bool(forKey: "trackRed") ?? false),
+            largeFullCover: d?.bool(forKey: WidgetFaceModel.largeFullCoverKey) ?? false)
     }
 }
 
@@ -250,6 +251,8 @@ struct NowPlayingProvider: TimelineProvider {
 struct NowPlayingWidgetView: View {
     @Environment(\.widgetFamily) private var family
     @Environment(\.widgetContentMargins) private var margins
+    @Environment(\.widgetRenderingMode) private var renderingMode
+    @Environment(\.showsWidgetContainerBackground) private var showsBackground
     let entry: NowPlayingEntry
 
     private static let settings = URL(string: "nowplaying://settings")
@@ -265,7 +268,14 @@ struct NowPlayingWidgetView: View {
             // glow's frame bigger than the widget (that left it thinner at the top and bottom).
             .containerBackground(for: .widget) {
                 Color.clear
-                    .overlay { WidgetFaceBackdrop(model: entry.face) }
+                    .overlay {
+                        if family == .systemLarge, entry.face.largeFullCover, entry.face.hasSong,
+                           let cover = entry.face.cover {
+                            WidgetLargeCoverBackdrop(cover: cover)
+                        } else {
+                            WidgetFaceBackdrop(model: entry.face)
+                        }
+                    }
                     .clipped()
                     .overlay {
                         if entry.face.isGolden { WidgetGoldEdge(red: entry.face.isRed) }
@@ -280,7 +290,8 @@ struct NowPlayingWidgetView: View {
             WidgetFaceSmall(model: entry.face, control: control)
                 .widgetURL(Self.settings)
         case .systemLarge:
-            WidgetFaceLarge(model: entry.face, clocksLink: Self.settings, songLink: Self.player, control: control)
+            WidgetFaceLarge(model: entry.face, clocksLink: Self.settings, songLink: Self.player,
+                            seeThrough: renderingMode != .fullColor || !showsBackground, control: control)
         default:
             WidgetFace(model: entry.face, clocksLink: Self.settings, songLink: Self.player, control: control)
         }
