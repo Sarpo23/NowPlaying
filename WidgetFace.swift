@@ -39,6 +39,9 @@ struct WidgetFaceModel {
     var isGolden: Bool = false
     /// Adds a small trophy before the gold title (the Latin Grammy edition only).
     var showsTrophy: Bool = false
+    /// The large face shows the cover filling the whole widget (its background) instead of as
+    /// a card under the clocks. Chosen in Settings.
+    var largeFullCover: Bool = false
 
     /// The gold of the lock screen and saver (`CoverGlow.gold`), in two tones for a sheen.
     static let goldLight = Color(red: 1.0, green: 0.86, blue: 0.5)
@@ -51,6 +54,8 @@ struct WidgetFaceModel {
     static let growsWhenIdleKey = "clockGrowsWhenIdle"
     /// Group-defaults key for `uses12Hour` (off unless set otherwise).
     static let uses12HourKey = "clock12Hour"
+    /// Group-defaults key for `largeFullCover` (off: the cover card).
+    static let largeFullCoverKey = "largeWidgetFullCover"
 
     /// A song paused for longer than the idle time chosen in Settings isn't "now playing" any
     /// more: the faces drop it and give its room to the clocks, as the screen saver and the
@@ -134,7 +139,9 @@ struct WidgetFace<Control: View>: View {
 // MARK: - Large
 
 /// The two clocks on top, and under them the album cover as a wide card with the song and its
-/// buttons over its lower edge. While macOS shows desktop widgets see-through (an app in
+/// buttons over its lower edge — or, with `largeFullCover`, the cover filling the whole widget
+/// (drawn by `WidgetLargeCoverBackdrop` as the widget's background) with the clocks at the top
+/// and the song at the bottom. While macOS shows desktop widgets see-through (an app in
 /// front), pictures turn into flat grey blocks, so the cover goes and the clocks grow, one
 /// above the other, to fill its place; the song and its buttons stay at the bottom.
 struct WidgetFaceLarge<Control: View>: View {
@@ -153,6 +160,20 @@ struct WidgetFaceLarge<Control: View>: View {
                 Spacer(minLength: 8)
                 songRow
                     .padding(.horizontal, 6)
+                    .padding(.bottom, 2)
+            } else if model.hasSong, model.largeFullCover {
+                WidgetClocksRow(model: model, link: clocksLink)
+                    .padding(.top, 4)
+                // The cover behind is the background: a click on it brings up the player.
+                Group {
+                    if let songLink {
+                        Link(destination: songLink) { Color.clear.contentShape(Rectangle()) }
+                    } else {
+                        Color.clear
+                    }
+                }
+                songRow
+                    .padding(.leading, 6)
                     .padding(.bottom, 2)
             } else if model.hasSong {
                 WidgetClocksRow(model: model, link: clocksLink)
@@ -234,6 +255,33 @@ struct WidgetFaceLarge<Control: View>: View {
         } else {
             clocks
         }
+    }
+}
+
+/// The large face's full-cover background: the cover, sharp, filling the widget, darkened at
+/// the top and bottom so the clocks and the song read over it. As the widget's container
+/// background, macOS drops it on its own when it shows widgets see-through.
+struct WidgetLargeCoverBackdrop: View {
+    let cover: NSImage
+
+    var body: some View {
+        Color.clear
+            .overlay {
+                Image(nsImage: cover)
+                    .resizable()
+                    .interpolation(.high)
+                    .aspectRatio(contentMode: .fill)
+            }
+            .clipped()
+            .overlay {
+                VStack(spacing: 0) {
+                    LinearGradient(colors: [.black.opacity(0.7), .clear], startPoint: .top, endPoint: .bottom)
+                        .frame(height: 130)
+                    Spacer(minLength: 0)
+                    LinearGradient(colors: [.clear, .black.opacity(0.8)], startPoint: .top, endPoint: .bottom)
+                        .frame(height: 130)
+                }
+            }
     }
 }
 

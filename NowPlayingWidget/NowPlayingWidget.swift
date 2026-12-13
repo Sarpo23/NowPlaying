@@ -237,7 +237,8 @@ struct NowPlayingProvider: TimelineProvider {
             // Gold whenever the song is on the widget, playing or paused (the user asked for it
             // paused too).
             isGolden: !title.isEmpty && (d?.bool(forKey: "trackGolden") ?? false),
-            showsTrophy: d?.bool(forKey: "trackTrophy") ?? false)
+            showsTrophy: d?.bool(forKey: "trackTrophy") ?? false,
+            largeFullCover: d?.bool(forKey: WidgetFaceModel.largeFullCoverKey) ?? false)
     }
 }
 
@@ -266,7 +267,14 @@ struct NowPlayingWidgetView: View {
             // glow's frame bigger than the widget (that left it thinner at the top and bottom).
             .containerBackground(for: .widget) {
                 Color.clear
-                    .overlay { WidgetFaceBackdrop(model: entry.face) }
+                    .overlay {
+                        if family == .systemLarge, entry.face.largeFullCover, entry.face.hasSong,
+                           let cover = entry.face.cover {
+                            WidgetLargeCoverBackdrop(cover: cover)
+                        } else {
+                            WidgetFaceBackdrop(model: entry.face)
+                        }
+                    }
                     .clipped()
                     .overlay {
                         if entry.face.isGolden { WidgetGoldEdge() }
