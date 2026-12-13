@@ -295,11 +295,13 @@ struct WidgetLargeClockShade: View {
     var strength: Double = 0.65
 
     var body: some View {
+        // Even behind the whole clock row (time and city), then fading out below it.
         LinearGradient(stops: [.init(color: .black.opacity(strength), location: 0),
-                               .init(color: .black.opacity(strength * 0.5), location: 0.55),
+                               .init(color: .black.opacity(strength * 0.85), location: 0.45),
+                               .init(color: .black.opacity(strength * 0.4), location: 0.7),
                                .init(color: .clear, location: 1)],
                        startPoint: .top, endPoint: .bottom)
-            .frame(height: 150)
+            .frame(height: 200)
             .frame(maxHeight: .infinity, alignment: .top)
             .allowsHitTesting(false)
     }
