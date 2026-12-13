@@ -273,6 +273,9 @@ struct NowPlayingWidgetView: View {
                             WidgetLargeCoverBackdrop(cover: cover)
                         } else {
                             WidgetFaceBackdrop(model: entry.face)
+                                .overlay {
+                                    if family == .systemLarge, entry.face.hasSong { WidgetLargeClockShade() }
+                                }
                         }
                     }
                     .clipped()
