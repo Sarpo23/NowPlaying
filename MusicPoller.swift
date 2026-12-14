@@ -433,7 +433,7 @@ class MusicPoller: NSObject {
             guard let self, !Task.isCancelled, gen == self.claimGeneration else { return }
             self.claimTask = nil
             guard !alreadyOwns, let current = self.current, !current.isPlaying, Self.isRunning(current.source) else { return }
-            self.activateSilentMediaKeyClaim(for: current, generation: gen)
+            self.activateSilentMediaKeyClaim(for: current)
         }
     }
 
@@ -445,6 +445,7 @@ class MusicPoller: NSObject {
         claimTask = nil
         guard isClaimingMediaKeys else { return }
         isClaimingMediaKeys = false
+        Self.setNowPlayingOverride(false)
         let cc = MPRemoteCommandCenter.shared()
         for cmd in [cc.playCommand, cc.togglePlayPauseCommand, cc.pauseCommand, cc.nextTrackCommand, cc.previousTrackCommand] {
             cmd.removeTarget(nil)
@@ -455,13 +456,25 @@ class MusicPoller: NSObject {
         center.nowPlayingInfo = nil
     }
 
-    private func activateSilentMediaKeyClaim(for info: TrackInfo, generation gen: Int) {
+    /// Claims Now Playing in `mediaremoted` while staying `.paused` (never `.playing`) via
+    /// `MRMediaRemoteSetNowPlayingApplicationOverrideEnabled`. Avoiding `.playing` prevents
+    /// `audioaccessoryd` from switching AirPods away from the user's iPhone/iPad.
+    private static let nowPlayingOverrideFn: (@convention(c) (Bool) -> Void)? = {
+        guard let lib = dlopen("/System/Library/PrivateFrameworks/MediaRemote.framework/MediaRemote", RTLD_LAZY),
+              let sym = dlsym(lib, "MRMediaRemoteSetNowPlayingApplicationOverrideEnabled") else { return nil }
+        return unsafeBitCast(sym, to: (@convention(c) (Bool) -> Void).self)
+    }()
+
+    private static func setNowPlayingOverride(_ enabled: Bool) {
+        nowPlayingOverrideFn?(enabled)
+    }
+
+    private func activateSilentMediaKeyClaim(for info: TrackInfo) {
         isClaimingMediaKeys = true
         let cc = MPRemoteCommandCenter.shared()
         let commands: [(MPRemoteCommand, String)] = [
             (cc.playCommand, "play"),
             (cc.togglePlayPauseCommand, "play"),
-            (cc.pauseCommand, "pause"),
             (cc.nextTrackCommand, "next track"),
             (cc.previousTrackCommand, "previous track"),
         ]
@@ -477,14 +490,14 @@ class MusicPoller: NSObject {
                 return .success
             }
         }
+        // AirPods switching (`cloudpaird`) sends automatic Pause commands to the Mac: accept
+        // them quietly without releasing the claim so the Play key stays bound to the music.
+        cc.pauseCommand.removeTarget(nil)
+        cc.pauseCommand.isEnabled = true
+        cc.pauseCommand.addTarget { _ in .success }
         updateClaimedNowPlayingInfo(for: info)
-        MPNowPlayingInfoCenter.default().playbackState = .playing
-        claimTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 150_000_000)
-            guard let self, !Task.isCancelled, gen == self.claimGeneration, self.isClaimingMediaKeys else { return }
-            self.claimTask = nil
-            MPNowPlayingInfoCenter.default().playbackState = .paused
-        }
+        MPNowPlayingInfoCenter.default().playbackState = .paused
+        Self.setNowPlayingOverride(true)
     }
 
     private func updateClaimedNowPlayingInfo(for info: TrackInfo) {
