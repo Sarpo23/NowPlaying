@@ -21,8 +21,9 @@ private final class SkyLightSpace {
     private typealias MainConnectionID = @convention(c) () -> Int32
     private typealias SpaceCreate = @convention(c) (Int32, Int32, Int) -> UInt64
     private typealias SpaceSetAbsoluteLevel = @convention(c) (Int32, UInt64, Int32) -> Int32
-    private typealias ShowSpaces = @convention(c) (Int32, CFArray) -> Int32
-    private typealias AddWindowsAndRemoveFromSpaces = @convention(c) (Int32, UInt64, CFArray, Int32) -> Int32
+    private typealias ShowSpaces = @convention(c) (Int32, CFArray) -> Void
+    private typealias HideSpaces = @convention(c) (Int32, CFArray) -> Void
+    private typealias AddWindowsAndRemoveFromSpaces = @convention(c) (Int32, UInt64, CFArray, Int32) -> Void
     private typealias SetWindowAlpha = @convention(c) (Int32, UInt32, Float) -> Int32
 
     /// kSLSSpaceAbsoluteLevelNotificationCenterAtScreenLock: where the system's own lock-screen
@@ -31,8 +32,11 @@ private final class SkyLightSpace {
 
     private let connection: Int32
     private let space: UInt64
+    private let showSpaces: ShowSpaces
+    private let hideSpaces: HideSpaces?
     private let addWindows: AddWindowsAndRemoveFromSpaces
     private let setWindowAlpha: SetWindowAlpha?
+    private var isSpaceVisible = false
 
     init?() {
         guard let lib = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_LAZY)
@@ -51,24 +55,52 @@ private final class SkyLightSpace {
         }
         connection = mainConnection()
         space = create(connection, 1, 0)
+        showSpaces = show
+        hideSpaces = symbol("SLSHideSpaces", as: HideSpaces.self)
         addWindows = add
         setWindowAlpha = symbol("SLSSetWindowAlpha", as: SetWindowAlpha.self)
         let levelErr = setLevel(connection, space, Self.lockScreenLevel)
-        let showErr = show(connection, [NSNumber(value: space)] as CFArray)
-        lockLog.notice("SkyLight space \(self.space, privacy: .public) on connection \(self.connection, privacy: .public) (setLevel \(levelErr, privacy: .public), show \(showErr, privacy: .public))")
+        // If SLSHideSpaces is unavailable, keep the space shown (legacy behavior); otherwise
+        // show it only while the lock-screen card is up so unlock lowers it atomically.
+        if hideSpaces == nil {
+            show(connection, [NSNumber(value: space)] as CFArray)
+            isSpaceVisible = true
+            lockLog.notice("SkyLight space \(self.space, privacy: .public) on connection \(self.connection, privacy: .public) (setLevel \(levelErr, privacy: .public), always shown)")
+        } else {
+            lockLog.notice("SkyLight space \(self.space, privacy: .public) on connection \(self.connection, privacy: .public) (setLevel \(levelErr, privacy: .public), initially hidden)")
+        }
+    }
+
+    /// Shows or hides the lock-screen space atomically in WindowServer. Hiding the whole space
+    /// on unlock avoids per-window alpha/orderOut commits during macOS's unlock fade, which
+    /// otherwise triggered 500 ms `timed out fence` hitches in WindowServer.
+    @discardableResult
+    func setVisible(_ visible: Bool) -> Bool {
+        if visible {
+            guard !isSpaceVisible else { return true }
+            showSpaces(connection, [NSNumber(value: space)] as CFArray)
+            isSpaceVisible = true
+            lockLog.notice("show lock-screen space \(self.space, privacy: .public)")
+            return true
+        } else {
+            guard let hideSpaces else { return false }
+            guard isSpaceVisible else { return true }
+            hideSpaces(connection, [NSNumber(value: space)] as CFArray)
+            isSpaceVisible = false
+            lockLog.notice("hide lock-screen space \(self.space, privacy: .public)")
+            return true
+        }
     }
 
     /// Moves `window` onto the lock-screen space. The window must already be ordered in (it
     /// has no window-server number before that).
     func adopt(_ window: NSWindow) {
-        let err = addWindows(connection, space, [NSNumber(value: window.windowNumber)] as CFArray, 7)
-        lockLog.notice("moved window \(window.windowNumber, privacy: .public) to lock-screen space (err \(err, privacy: .public))")
+        addWindows(connection, space, [NSNumber(value: window.windowNumber)] as CFArray, 7)
+        lockLog.notice("moved window \(window.windowNumber, privacy: .public) to lock-screen space")
     }
 
-    /// Sets the window's alpha straight in the window server. `NSWindow.alphaValue` rides along
-    /// with the app's Core Animation commit, and when the card had just been touched (hover or
-    /// click animations running), some unlocks left that commit behind a WindowServer render
-    /// fence that timed out after 0.5 s — the card stayed on the desktop that long (12 Dec).
+    /// Sets the window's alpha straight in the window server (fallback when `SLSHideSpaces` isn't
+    /// used, or to keep retiring windows invisible if the space is shown again before cleanup).
     @discardableResult
     func hideNow(_ window: NSWindow) -> Bool {
         guard let setWindowAlpha, window.windowNumber > 0 else { return false }
@@ -819,6 +851,12 @@ final class LockScreenPlayer {
             panels.removeLast(extra.count)
             retire(extra, resetModelWhenIdle: false)
         }
+        if !isPreview {
+            // Keep any still-retiring panels from a just-finished unlock invisible before
+            // bringing the lock-screen space back up.
+            for stale in retiringPanels { skyLight?.hideNow(stale) }
+            skyLight?.setVisible(true)
+        }
         while panels.count < screens.count { panels.append(makePanel()) }
         for (panel, screen) in zip(panels, screens) {
             position(panel, on: screen)
@@ -874,12 +912,14 @@ final class LockScreenPlayer {
     private func retire(_ gone: [NSPanel], resetModelWhenIdle: Bool) {
         guard !gone.isEmpty else { return }
         retiringPanels.append(contentsOf: gone)
-        // Hidden in the window server only; nothing else about the window or its content changes
-        // in this turn. Making it ignore the mouse while the pointer is over the card (it just
-        // was touched) sends mouseExited to the buttons and progress bar, whose hover
-        // animations then commit in the middle of macOS's unlock, and those unlocks stalled the
-        // screen for 0.5 s on render fences (12 Dec). So the rest waits until unlock settled.
-        let hiddenByServer = !isPreview && gone.allSatisfy { skyLight?.hideNow($0) == true }
+        // On unlock or display sleep, hide the whole lock-screen space atomically in WindowServer
+        // instead of mutating individual windows during macOS's unlock fade.
+        let hiddenByServer: Bool
+        if !isPreview, resetModelWhenIdle, panels.isEmpty, skyLight?.setVisible(false) == true {
+            hiddenByServer = true
+        } else {
+            hiddenByServer = !isPreview && gone.allSatisfy { skyLight?.hideNow($0) == true }
+        }
         func finishHiding() {
             CATransaction.begin()
             CATransaction.setDisableActions(true)
