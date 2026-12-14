@@ -167,7 +167,9 @@ void nowplaying_artwork_get(void *interpreter, void *cv) {
         void *lib = dlopen("/System/Library/PrivateFrameworks/MediaRemote.framework/MediaRemote", RTLD_LAZY);
         NSString *mode = NSProcessInfo.processInfo.environment[@"NOWPLAYING_HELPER_MODE"];
         NSDictionary *result = nil;
-        if ([mode isEqualToString:@"queue"]) {
+        if ([mode isEqualToString:@"owner"]) {
+            result = @{@"owns": @(lib ? ownsNowPlaying(lib) : NO)};
+        } else if ([mode isEqualToString:@"queue"]) {
             if (!lib) result = @{@"error": @"MediaRemote unavailable"};
             else if (!ownsNowPlaying(lib)) result = @{@"error": @"other app"};
             else result = fetchQueue();

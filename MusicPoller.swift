@@ -1,6 +1,7 @@
 import AppKit
 import CoreGraphics
 import ImageIO
+import MediaPlayer
 import WidgetKit
 import os
 import os.log
@@ -109,6 +110,9 @@ class MusicPoller: NSObject {
     private var lastUserPlayPause = Date.distantPast  // play/pause pressed in the widget or lock screen
     private var lastAutoResume = Date.distantPast
     private var notifyTokens: [Int32] = []
+    private var isClaimingMediaKeys = false
+    private var claimGeneration = 0
+    private var claimTask: Task<Void, Never>?
 
     /// The track as of the last poll that got through the stop grace period (nil = nothing).
     private(set) var current: TrackInfo?
@@ -406,26 +410,91 @@ class MusicPoller: NSObject {
     }
 
     /// The keyboard's play key goes to whichever app played last (say, a paused YouTube video
-    /// in Chrome), not to the song the saver and lock screen are showing. Playing and pausing
-    /// the shown player for a moment — muted, and back at the same spot — makes it the system's
-    /// Now Playing app again, so the play key resumes that song.
+    /// in Chrome), not to the song the saver and lock screen are showing. Instead of briefly
+    /// playing Apple Music/Spotify (which opened CoreAudio and pulled AirPods away from the
+    /// user's iPhone/iPad via Automatic Switching), check whether the shown player already owns
+    /// Now Playing; if another app does, temporarily register `MPRemoteCommandCenter` +
+    /// `MPNowPlayingInfoCenter` with zero audio output and forward any Play/Next/Previous press
+    /// straight to the shown player.
     func claimMediaKeys() {
-        guard let info = current, !info.isPlaying, Self.isRunning(lastSource) else { return }
-        let script = """
-        tell application "\(lastSource.rawValue)"
-            set savedVolume to sound volume
-            set savedPosition to player position
-            try
-                set sound volume to 0
-                play
-                delay 0.3
-                pause
-                set player position to savedPosition
-            end try
-            set sound volume to savedVolume
-        end tell
-        """
-        executeAppleScript(script)
+        guard let info = current, !info.isPlaying, Self.isRunning(info.source) else { return }
+        if isClaimingMediaKeys {
+            updateClaimedNowPlayingInfo(for: info)
+            return
+        }
+        claimGeneration += 1
+        let gen = claimGeneration
+        let source = info.source
+        claimTask?.cancel()
+        claimTask = Task { [weak self] in
+            let alreadyOwns = await Task.detached(priority: .userInitiated) {
+                MusicPoller.mediaRemoteOwnsNowPlaying(source: source)
+            }.value
+            guard let self, !Task.isCancelled, gen == self.claimGeneration else { return }
+            self.claimTask = nil
+            guard !alreadyOwns, let current = self.current, !current.isPlaying, Self.isRunning(current.source) else { return }
+            self.activateSilentMediaKeyClaim(for: current, generation: gen)
+        }
+    }
+
+    /// Releases the silent `MPRemoteCommandCenter` claim (on unlock, when playback starts, or
+    /// when the lock-screen card hides), letting macOS restore the previous Now Playing client.
+    func releaseMediaKeys() {
+        claimGeneration += 1
+        claimTask?.cancel()
+        claimTask = nil
+        guard isClaimingMediaKeys else { return }
+        isClaimingMediaKeys = false
+        let cc = MPRemoteCommandCenter.shared()
+        for cmd in [cc.playCommand, cc.togglePlayPauseCommand, cc.pauseCommand, cc.nextTrackCommand, cc.previousTrackCommand] {
+            cmd.removeTarget(nil)
+            cmd.isEnabled = false
+        }
+        let center = MPNowPlayingInfoCenter.default()
+        center.playbackState = .stopped
+        center.nowPlayingInfo = nil
+    }
+
+    private func activateSilentMediaKeyClaim(for info: TrackInfo, generation gen: Int) {
+        isClaimingMediaKeys = true
+        let cc = MPRemoteCommandCenter.shared()
+        let commands: [(MPRemoteCommand, String)] = [
+            (cc.playCommand, "play"),
+            (cc.togglePlayPauseCommand, "play"),
+            (cc.pauseCommand, "pause"),
+            (cc.nextTrackCommand, "next track"),
+            (cc.previousTrackCommand, "previous track"),
+        ]
+        for (cmd, action) in commands {
+            cmd.removeTarget(nil)
+            cmd.isEnabled = true
+            cmd.addTarget { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    self.releaseMediaKeys()
+                    self.perform(action)
+                }
+                return .success
+            }
+        }
+        updateClaimedNowPlayingInfo(for: info)
+        MPNowPlayingInfoCenter.default().playbackState = .playing
+        claimTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 150_000_000)
+            guard let self, !Task.isCancelled, gen == self.claimGeneration, self.isClaimingMediaKeys else { return }
+            self.claimTask = nil
+            MPNowPlayingInfoCenter.default().playbackState = .paused
+        }
+    }
+
+    private func updateClaimedNowPlayingInfo(for info: TrackInfo) {
+        var dict: [String: Any] = [
+            MPMediaItemPropertyTitle: info.title,
+            MPMediaItemPropertyArtist: info.artist,
+            MPNowPlayingInfoPropertyPlaybackRate: 0.0,
+        ]
+        if !info.album.isEmpty { dict[MPMediaItemPropertyAlbumTitle] = info.album }
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = dict
     }
 
     // MARK: Polling
@@ -485,6 +554,7 @@ class MusicPoller: NSObject {
         var info = resumingSelfPause(info)
         if let pending = favoriteOverride(for: info?.key) { info?.isFavorite = pending }
         current = info
+        if info == nil || info?.isPlaying == true { releaseMediaKeys() }
 
         // 1. Track metadata first. The lock screen and the screen saver get it right away;
         //    the widget waits a moment for the new cover (see `reloadWidget`), but never for
@@ -1469,6 +1539,16 @@ class MusicPoller: NSObject {
         guard let json = runMediaRemoteHelper(environment: ["NOWPLAYING_ARTWORK_OUT": file.path]),
               let title = json["title"] as? String else { return nil }
         return (title, json["artist"] as? String ?? "", json["artwork"] as? Bool == true)
+    }
+
+    /// True when the system's Now Playing already belongs to `source`.
+    private nonisolated static func mediaRemoteOwnsNowPlaying(source: Source) -> Bool {
+        guard let pid = pid(of: source),
+              let json = runMediaRemoteHelper(environment: [
+                  "NOWPLAYING_HELPER_MODE": "owner",
+                  "NOWPLAYING_EXPECT_PID": String(pid),
+              ], timeoutSeconds: 3) else { return false }
+        return json["owns"] as? Bool == true
     }
 
     /// Nil when the system's Now Playing belongs to another app or doesn't answer.

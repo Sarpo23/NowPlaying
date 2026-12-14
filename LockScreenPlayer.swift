@@ -298,6 +298,7 @@ final class LockScreenPlayer {
         if !isLocked {
             plainLockScreenUntilUnlock = false
             lockInvolvedSaver = false
+            poller.releaseMediaKeys()
             // Stop saver timers without animating `model.hidesControls` on the live card just
             // before `hide()` orders it out (that resize created unsignalled WindowServer fences).
             cancelSaverWatch()
@@ -382,6 +383,8 @@ final class LockScreenPlayer {
                 updateResyncTimer()
                 updateVisibility()
             }
+        } else if !isLocked {
+            poller.releaseMediaKeys()
         }
         saverWatchTimer?.invalidate()
         saverWatchTimer = nil
@@ -830,6 +833,9 @@ final class LockScreenPlayer {
     private func hide() {
         hideTask?.cancel()
         hideTask = nil
+        if !isLocked || screensAsleep || poller.activeTrack == nil {
+            poller.releaseMediaKeys()
+        }
         // Unlocking (or sleeping displays) clears the windows at once without dirtying or
         // tearing down the SwiftUI hosting view in the same turn: mutating `model` + setting
         // `contentView = nil` + deallocating `NSPanel` synchronously left uncommitted render
