@@ -108,6 +108,7 @@ struct SettingsView: View {
     @State private var wallPlaylist: String
     @State private var wallSource: String
     @State private var saverInstallState: SaverInstallState = .check()
+    @ObservedObject private var updater = AppUpdater.shared
 
     private enum SaverInstallState {
         case notInstalled
@@ -204,12 +205,15 @@ struct SettingsView: View {
             }
 
             Divider()
-            HStack {
-                Button("Quit NowPlaying") { NSApplication.shared.terminate(nil) }
-                    .buttonStyle(.plain)
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                Spacer()
+            VStack(spacing: 6) {
+                HStack {
+                    Button("Quit NowPlaying") { NSApplication.shared.terminate(nil) }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    updateFooterButton
+                }
                 // Latin Grammy edition: made as a gift for Vibarco.
                 HStack(spacing: 4) {
                     Image(systemName: "trophy.fill")
@@ -245,6 +249,44 @@ struct SettingsView: View {
     }
 
     // MARK: Tabs
+
+    @ViewBuilder
+    private var updateFooterButton: some View {
+        switch updater.status {
+        case .idle:
+            Button("Check for Updates") { updater.checkForUpdates(userInitiated: true) }
+                .buttonStyle(.plain)
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+        case .checking:
+            Text("Checking for updates…")
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+        case .upToDate:
+            Button("Up to date (v\(updater.currentVersion))") { updater.checkForUpdates(userInitiated: true) }
+                .buttonStyle(.plain)
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+        case .available(let release):
+            Button("Update to v\(release.version)") { updater.install(release) }
+                .buttonStyle(.plain)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(Color.accentColor)
+        case .downloading:
+            Text("Downloading update…")
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+        case .installing:
+            Text("Installing update…")
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+        case .error(let message):
+            Button(message) { updater.checkForUpdates(userInitiated: true) }
+                .buttonStyle(.plain)
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+        }
+    }
 
     private var widgetTab: some View {
         VStack(spacing: 0) {

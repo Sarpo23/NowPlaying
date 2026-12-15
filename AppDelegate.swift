@@ -15,6 +15,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         poller.start()
         lockScreenPlayer.start()
         screenSaverBridge.start()
+        AppUpdater.shared.startAutomaticChecks()
         // On a fresh install the system is still registering the widget when the app first
         // asks it to reload, and drops the request (chronod: "purging instead") — the widget
         // stayed grey until a setting changed. Ask again once registration has settled.

@@ -19,6 +19,7 @@
 		3AFF00122FC5088B00F8C5AB /* ScreenSaverBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3AFF00132FC5088B00F8C5AB /* ScreenSaverBridge.swift */; };
 		3AFF00142FC5088B00F8C5AB /* PlayerCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3AFF00152FC5088B00F8C5AB /* PlayerCard.swift */; };
 		3AFF00032FC5088B00F8C5AB /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3AFF00042FC5088B00F8C5AB /* SettingsView.swift */; };
+		3AFF00302FC5088B00F8C5AB /* AppUpdater.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3AFF00312FC5088B00F8C5AB /* AppUpdater.swift */; };
 		3AFF00162FC5088B00F8C5AB /* WidgetFace.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3AFF00172FC5088B00F8C5AB /* WidgetFace.swift */; };
 		3AFF00182FC5088B00F8C5AB /* WidgetFace.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3AFF00172FC5088B00F8C5AB /* WidgetFace.swift */; };
 		3AFFAA022FC5088B00F8C5AB /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 3AFFAA012FC5088B00F8C5AB /* Assets.xcassets */; };
@@ -58,6 +59,7 @@
 		3AFF00132FC5088B00F8C5AB /* ScreenSaverBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScreenSaverBridge.swift; sourceTree = "<group>"; };
 		3AFF00152FC5088B00F8C5AB /* PlayerCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerCard.swift; sourceTree = "<group>"; };
 		3AFF00042FC5088B00F8C5AB /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
+		3AFF00312FC5088B00F8C5AB /* AppUpdater.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppUpdater.swift; sourceTree = "<group>"; };
 		3AFF00172FC5088B00F8C5AB /* WidgetFace.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WidgetFace.swift; sourceTree = "<group>"; };
 		3AFF00052FC5088B00F8C5AB /* NowPlaying-Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "NowPlaying-Info.plist"; sourceTree = "<group>"; };
 		3A53EC1E2FC4FFF800F8C5AB /* NowPlaying-Bridging-Header.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "NowPlaying-Bridging-Header.h"; sourceTree = "<group>"; };
@@ -121,6 +123,7 @@
 				3AFF00152FC5088B00F8C5AB /* PlayerCard.swift */,
 				3AFF00132FC5088B00F8C5AB /* ScreenSaverBridge.swift */,
 				3AFF00042FC5088B00F8C5AB /* SettingsView.swift */,
+				3AFF00312FC5088B00F8C5AB /* AppUpdater.swift */,
 				3AFF00172FC5088B00F8C5AB /* WidgetFace.swift */,
 				3AFF00052FC5088B00F8C5AB /* NowPlaying-Info.plist */,
 				3AFFAA012FC5088B00F8C5AB /* Assets.xcassets */,
@@ -297,6 +300,7 @@
 				3A53EC1B2FC4FFF600F8C5AB /* MusicPoller.swift in Sources */,
 				3A53EC1C2FC4FFF600F8C5AB /* NowPlayingApp.swift in Sources */,
 				3AFF00032FC5088B00F8C5AB /* SettingsView.swift in Sources */,
+				3AFF00302FC5088B00F8C5AB /* AppUpdater.swift in Sources */,
 				3AFF00102FC5088B00F8C5AB /* LockScreenPlayer.swift in Sources */,
 				3AFF00402FC5088B00F8C5AB /* LatinGrammy.swift in Sources */,
 				3AFF00142FC5088B00F8C5AB /* PlayerCard.swift in Sources */,
@@ -463,7 +467,7 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 1.0;
+				MARKETING_VERSION = 1.0.1;
 				PRODUCT_BUNDLE_IDENTIFIER = samuel.NowPlaying;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				REGISTER_APP_GROUPS = YES;
@@ -499,7 +503,7 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 1.0;
+				MARKETING_VERSION = 1.0.1;
 				PRODUCT_BUNDLE_IDENTIFIER = samuel.NowPlaying;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				REGISTER_APP_GROUPS = YES;
@@ -535,7 +539,7 @@
 					"@executable_path/../../../../Frameworks",
 				);
 				MACOSX_DEPLOYMENT_TARGET = 26.5;
-				MARKETING_VERSION = 1.0;
+				MARKETING_VERSION = 1.0.1;
 				PRODUCT_BUNDLE_IDENTIFIER = samuel.NowPlaying.NowPlayingWidget;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				REGISTER_APP_GROUPS = YES;
@@ -570,7 +574,7 @@
 					"@executable_path/../../../../Frameworks",
 				);
 				MACOSX_DEPLOYMENT_TARGET = 26.5;
-				MARKETING_VERSION = 1.0;
+				MARKETING_VERSION = 1.0.1;
 				PRODUCT_BUNDLE_IDENTIFIER = samuel.NowPlaying.NowPlayingWidget;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				REGISTER_APP_GROUPS = YES;
