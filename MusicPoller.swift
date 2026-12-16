@@ -97,7 +97,7 @@ class MusicPoller: NSObject {
     /// asking for covers nobody will see (it made the widget lag a song or two behind).
     private nonisolated static let wantedArtTrack = OSAllocatedUnfairLock<TrackKey?>(initialState: nil)
     private nonisolated static func isStillWanted(_ key: TrackKey) -> Bool {
-        wantedArtTrack.withLock { $0 == nil || $0 == key }
+        wantedArtTrack.withLock { $0 == key }
     }
     private var catalogEmptyTrack: TrackKey?  // track for which iTunes returned 200 with no match
     private var artStyleGeneration = 0
@@ -105,6 +105,7 @@ class MusicPoller: NSObject {
     private var nextArtAttempt = Date.distantPast
     private var isFetchingArt = false
     private var artRetryTask: Task<Void, Never>?
+    private var refineTask: Task<Void, Never>?
     private var stopGraceTask: Task<Void, Never>?
     /// When the player first reported "nothing playing" while still open (see `apply`).
     private var nothingPlayingSince: Date?
@@ -211,6 +212,8 @@ class MusicPoller: NSObject {
                 self.artStyleGeneration += 1
                 guard let current = self.current else { return }
                 // Fetch the current song's cover again, the other way.
+                self.refineTask?.cancel()
+                self.refineTask = nil
                 self.lastArtTrack = nil
                 self.artChaseTrack = nil
                 self.chaseArtwork(for: current)
@@ -224,10 +227,12 @@ class MusicPoller: NSObject {
 
     private func startSafetyTimer() {
         guard !screensAsleep, safetyTimer == nil else { return }
-        safetyTimer = Timer.scheduledTimer(withTimeInterval: Self.safetyPollInterval, repeats: true) { [weak self] _ in
+        let timer = Timer(timeInterval: Self.safetyPollInterval, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.poll() }
         }
-        safetyTimer?.tolerance = 15
+        timer.tolerance = 15
+        RunLoop.main.add(timer, forMode: .common)
+        safetyTimer = timer
     }
 
     private func stopSafetyTimer() {
@@ -255,6 +260,8 @@ class MusicPoller: NSObject {
                        name: NSWorkspace.screensDidSleepNotification, object: nil)
         ws.addObserver(self, selector: #selector(screensDidWake(_:)),
                        name: NSWorkspace.screensDidWakeNotification, object: nil)
+        ws.addObserver(self, selector: #selector(screensDidWake(_:)),
+                       name: NSWorkspace.didWakeNotification, object: nil)
     }
 
     @objc private func screensDidSleep(_ note: Notification) {
@@ -264,15 +271,20 @@ class MusicPoller: NSObject {
     }
 
     @objc private func screensDidWake(_ note: Notification) {
-        let sleptFor = screensSleptAt.map { Date().timeIntervalSince($0) } ?? 0
+        let now = Date()
+        let sleptFor = screensSleptAt.map { now.timeIntervalSince($0) } ?? 0
+        let lastBeat = Self.groupDefaults?.double(forKey: "appHeartbeat") ?? 0
+        let beatAge = now.timeIntervalSince1970 - lastBeat
         screensAsleep = false
         screensSleptAt = nil
+        // Refresh the heartbeat immediately on wake (both display wake and full system wake)
+        // so WidgetKit never sees a stale heartbeat after sleep.
+        Self.groupDefaults?.set(now.timeIntervalSince1970, forKey: "appHeartbeat")
         startSafetyTimer()
         poll()
-        // If displays slept long enough that WidgetKit's heartbeat check (< 300 s) may have
-        // blanked the track while the Mac stayed awake, refresh the widget once awake.
-        if sleptFor >= 240, current != nil {
-            Self.groupDefaults?.set(Date().timeIntervalSince1970, forKey: "appHeartbeat")
+        // If displays or system slept long enough that WidgetKit's heartbeat check (< 300 s)
+        // or 30-min timeline may have gone stale, force a widget reload even when idle.
+        if sleptFor >= 240 || beatAge >= 240 {
             reloadWidget()
         }
     }
@@ -731,6 +743,8 @@ class MusicPoller: NSObject {
             nextArtAttempt    = .distantPast
             artRetryTask?.cancel()
             artRetryTask      = nil
+            refineTask?.cancel()
+            refineTask        = nil
         }
         guard !isFetchingArt else { return }
         // Fast path for Spotify: consecutive tracks on the same album share the same cover URL,
@@ -856,11 +870,13 @@ class MusicPoller: NSObject {
     private func refineFromNowPlaying(_ info: TrackInfo, at url: URL) {
         let installedAlbum = info.album
         let styleGen = artStyleGeneration
-        Task {
+        refineTask?.cancel()
+        refineTask = Task { [weak self] in
             let result = await Task.detached(priority: .utility) {
                 await MusicPoller.nowPlayingCover(for: info, to: url, asks: MusicPoller.nowPlayingAsks,
                                                   installedAlbum: installedAlbum)
             }.value
+            guard let self, !Task.isCancelled else { return }
             guard styleGen == self.artStyleGeneration, !Self.prefersAlbumCover else {
                 if result == .updated, let current = self.current {
                     self.lastArtTrack = nil
@@ -1282,10 +1298,11 @@ class MusicPoller: NSObject {
                 try? await Task.sleep(nanoseconds: 2_000_000_000)
                 guard !Task.isCancelled else { return }
                 let state = await Task.detached(priority: .userInitiated) { MusicPoller.runAppleScript(readScript) }.value
+                guard !Task.isCancelled else { return }
                 if state == wanted { confirmed = true; break }
                 if state == nil || state?.isEmpty == true { break }   // song changed or Music gone
             }
-            guard let self else { return }
+            guard let self, !Task.isCancelled else { return }
             playbackLog.notice("favourite \(favorite, privacy: .public) \(confirmed ? "confirmed" : "not confirmed", privacy: .public) by Music")
             self.pendingFavorite = nil
             self.poll()   // Music's own word from here on
@@ -1338,6 +1355,7 @@ class MusicPoller: NSObject {
             guard published.hasArtwork,
                   textMatches(published.title, title), textMatches(published.artist, artist),
                   isUsableArtwork(at: tmp) else { continue }
+            guard isStillWanted(info.key) else { return nil }
             let result = install(tmp, to: url)
             let stale = result == .unchanged && installedAlbum.map { !$0.isEmpty && !album.isEmpty && !textMatches($0, album) } == true
             if result != .failed, !stale {
@@ -1370,9 +1388,11 @@ class MusicPoller: NSObject {
             //    the caller then keeps asking the service for a few seconds and swaps in the
             //    player's cover if it turns out different (`refineFromNowPlaying`).
             for attempt in 0..<max(localRetries, 1) {
+                guard isStillWanted(info.key) else { return (.failed, false, false) }
                 // Only trust the write if the artwork still belongs to the track we were asked
                 // about — guards against the current track advancing mid-poll.
                 if writeLocalArtwork(to: tmp) == info.key, isUsableArtwork(at: tmp) {
+                    guard isStillWanted(info.key) else { return (.failed, false, false) }
                     let result = install(tmp, to: url)
                     if result != .failed {
                         artLog.debug("local artwork ok for \(title, privacy: .public) (attempt \(attempt))")
@@ -1391,6 +1411,7 @@ class MusicPoller: NSObject {
             if let s = info.artworkURLString, let remote = URL(string: s),
                let data = await download(remote),
                (try? data.write(to: tmp)) != nil, isUsableArtwork(at: tmp) {
+                guard isStillWanted(info.key) else { return (.failed, false, false) }
                 let result = install(tmp, to: url)
                 if result != .failed {
                     artLog.debug("spotify artwork ok for \(title, privacy: .public)")
@@ -1415,6 +1436,7 @@ class MusicPoller: NSObject {
             let lookup = await fetchITunesArtwork(title: title, artist: artist, album: album)
             if let data = lookup.data,
                (try? data.write(to: tmp)) != nil, isUsableArtwork(at: tmp) {
+                guard isStillWanted(info.key) else { return (.failed, false, false) }
                 let result = install(tmp, to: url)
                 if result != .failed {
                     artLog.debug("iTunes artwork ok for \(title, privacy: .public)")

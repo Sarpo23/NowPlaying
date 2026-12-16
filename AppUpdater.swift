@@ -38,6 +38,8 @@ final class AppUpdater: ObservableObject {
 
     private var timer: Timer?
     private var activeTask: Task<Void, Never>?
+    private var isPresentingAlert = false
+    private var unlockObserver: NSObjectProtocol?
 
     /// Tag prefix for this build's release channel (e.g. `"v"` or `"latin-grammy-v"`).
     var channelPrefix: String {
@@ -64,9 +66,22 @@ final class AppUpdater: ObservableObject {
         }
         t.tolerance = 3600
         timer = t
+        unlockObserver = DistributedNotificationCenter.default().addObserver(
+            forName: Notification.Name("com.apple.screenIsUnlocked"), object: nil, queue: .main
+        ) { [weak self] _ in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 5) {
+                self?.checkIfDue()
+            }
+        }
+    }
+
+    private static func isScreenLocked() -> Bool {
+        let session = CGSessionCopyCurrentDictionary() as? [String: Any]
+        return session?["CGSSessionScreenIsLocked"] as? Bool ?? false
     }
 
     private func checkIfDue() {
+        guard !Self.isScreenLocked() else { return }
         let last = UserDefaults.standard.object(forKey: Self.lastCheckKey) as? Date ?? .distantPast
         guard Date().timeIntervalSince(last) >= Self.checkInterval else { return }
         checkForUpdates(userInitiated: false)
@@ -122,6 +137,10 @@ final class AppUpdater: ObservableObject {
                 guard let self, !Task.isCancelled else { return }
                 updateLog.error("update install failed: \(error.localizedDescription, privacy: .public)")
                 self.status = .error("Update failed")
+                guard !self.isPresentingAlert else { return }
+                self.isPresentingAlert = true
+                defer { self.isPresentingAlert = false }
+                NSApp.activate(ignoringOtherApps: true)
                 let alert = NSAlert()
                 alert.alertStyle = .warning
                 alert.messageText = "Update Failed"
@@ -132,6 +151,9 @@ final class AppUpdater: ObservableObject {
     }
 
     private func presentUpdateAlert(for release: Release) {
+        guard !isPresentingAlert, !Self.isScreenLocked() else { return }
+        isPresentingAlert = true
+        defer { isPresentingAlert = false }
         NSApp.activate(ignoringOtherApps: true)
         let alert = NSAlert()
         alert.messageText = "NowPlaying \(release.version) is available"
@@ -215,88 +237,94 @@ final class AppUpdater: ObservableObject {
 
     private nonisolated static func extractAndScheduleSwap(zipURL: URL) async throws {
         let stagingDir = zipURL.deletingLastPathComponent()
-        let extractDir = stagingDir.appendingPathComponent("extracted", isDirectory: true)
-        try FileManager.default.createDirectory(at: extractDir, withIntermediateDirectories: true)
+        do {
+            let extractDir = stagingDir.appendingPathComponent("extracted", isDirectory: true)
+            try FileManager.default.createDirectory(at: extractDir, withIntermediateDirectories: true)
 
-        // `ditto -xk` preserves symlinks, extended attributes, and code signatures.
-        let ditto = Process()
-        ditto.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
-        ditto.arguments = ["-xk", zipURL.path, extractDir.path]
-        try ditto.run()
-        ditto.waitUntilExit()
-        guard ditto.terminationStatus == 0 else {
-            throw NSError(domain: "AppUpdater", code: 3,
-                          userInfo: [NSLocalizedDescriptionKey: "Could not unpack the downloaded update."])
-        }
+            // `ditto -xk` preserves symlinks, extended attributes, and code signatures.
+            let ditto = Process()
+            ditto.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
+            ditto.arguments = ["-xk", zipURL.path, extractDir.path]
+            try ditto.run()
+            ditto.waitUntilExit()
+            guard ditto.terminationStatus == 0 else {
+                throw NSError(domain: "AppUpdater", code: 3,
+                              userInfo: [NSLocalizedDescriptionKey: "Could not unpack the downloaded update."])
+            }
 
-        let newApp = extractDir.appendingPathComponent("NowPlaying.app")
-        let infoPlist = newApp.appendingPathComponent("Contents/Info.plist")
-        guard let plist = NSDictionary(contentsOf: infoPlist),
-              (plist["CFBundleIdentifier"] as? String) == Bundle.main.bundleIdentifier else {
-            throw NSError(domain: "AppUpdater", code: 4,
-                          userInfo: [NSLocalizedDescriptionKey: "The downloaded archive does not contain a valid NowPlaying.app."])
-        }
+            let newApp = extractDir.appendingPathComponent("NowPlaying.app")
+            let infoPlist = newApp.appendingPathComponent("Contents/Info.plist")
+            guard let plist = NSDictionary(contentsOf: infoPlist),
+                  (plist["CFBundleIdentifier"] as? String) == Bundle.main.bundleIdentifier else {
+                throw NSError(domain: "AppUpdater", code: 4,
+                              userInfo: [NSLocalizedDescriptionKey: "The downloaded archive does not contain a valid NowPlaying.app."])
+            }
 
-        // Remove quarantine so Gatekeeper won't block relaunching on another Mac.
-        let xattr = Process()
-        xattr.executableURL = URL(fileURLWithPath: "/usr/bin/xattr")
-        xattr.arguments = ["-dr", "com.apple.quarantine", newApp.path]
-        try? xattr.run()
-        xattr.waitUntilExit()
+            // Remove quarantine so Gatekeeper won't block relaunching on another Mac.
+            let xattr = Process()
+            xattr.executableURL = URL(fileURLWithPath: "/usr/bin/xattr")
+            xattr.arguments = ["-dr", "com.apple.quarantine", newApp.path]
+            if (try? xattr.run()) != nil {
+                xattr.waitUntilExit()
+            }
 
-        let currentAppPath = Bundle.main.bundlePath
-        let pid = ProcessInfo.processInfo.processIdentifier
-        let saverInstallDir = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Screen Savers/NowPlaying.saver").path
+            let currentAppPath = Bundle.main.bundlePath
+            let pid = ProcessInfo.processInfo.processIdentifier
+            let saverInstallDir = FileManager.default.homeDirectoryForCurrentUser
+                .appendingPathComponent("Library/Screen Savers/NowPlaying.saver").path
 
-        let script = """
-        #!/bin/sh
-        PID="$1"
-        NEW_APP="$2"
-        DEST_APP="$3"
-        STAGING="$4"
-        SAVER_DEST="$5"
+            let script = """
+            #!/bin/sh
+            PID="$1"
+            NEW_APP="$2"
+            DEST_APP="$3"
+            STAGING="$4"
+            SAVER_DEST="$5"
+            trap 'rm -rf "$STAGING"' EXIT
 
-        for i in $(seq 1 60); do
-            kill -0 "$PID" 2>/dev/null || break
-            sleep 0.1
-        done
+            for i in $(seq 1 60); do
+                kill -0 "$PID" 2>/dev/null || break
+                sleep 0.1
+            done
 
-        BACKUP="${DEST_APP}.previous"
-        rm -rf "$BACKUP"
-        if [ -d "$DEST_APP" ]; then
-            mv "$DEST_APP" "$BACKUP" || exit 1
-        fi
-        if mv "$NEW_APP" "$DEST_APP"; then
+            BACKUP="${DEST_APP}.previous"
             rm -rf "$BACKUP"
-        else
-            [ -d "$BACKUP" ] && mv "$BACKUP" "$DEST_APP"
-            exit 1
-        fi
+            if [ -d "$DEST_APP" ]; then
+                mv "$DEST_APP" "$BACKUP" || exit 1
+            fi
+            if mv "$NEW_APP" "$DEST_APP"; then
+                rm -rf "$BACKUP"
+            else
+                [ -d "$BACKUP" ] && mv "$BACKUP" "$DEST_APP"
+                exit 1
+            fi
 
-        # Keep the installed screen saver in sync if the user already installed it.
-        BUNDLED_SAVER="$DEST_APP/Contents/Resources/NowPlaying.saver"
-        if [ -d "$SAVER_DEST" ] && [ -d "$BUNDLED_SAVER" ]; then
-            rm -rf "$SAVER_DEST"
-            cp -R "$BUNDLED_SAVER" "$SAVER_DEST"
-            pkill -f legacyScreenSaver 2>/dev/null || true
-        fi
+            # Keep the installed screen saver in sync if the user already installed it.
+            BUNDLED_SAVER="$DEST_APP/Contents/Resources/NowPlaying.saver"
+            if [ -d "$SAVER_DEST" ] && [ -d "$BUNDLED_SAVER" ]; then
+                rm -rf "$SAVER_DEST"
+                cp -R "$BUNDLED_SAVER" "$SAVER_DEST"
+                pkill -f legacyScreenSaver 2>/dev/null || true
+            fi
 
-        pkill -x NowPlayingWidgetExtension 2>/dev/null || true
-        open "$DEST_APP"
-        rm -rf "$STAGING"
-        """
+            pkill -x NowPlayingWidgetExtension 2>/dev/null || true
+            open "$DEST_APP"
+            """
 
-        let scriptURL = stagingDir.appendingPathComponent("install-update.sh")
-        try script.write(to: scriptURL, atomically: true, encoding: .utf8)
-        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: scriptURL.path)
+            let scriptURL = stagingDir.appendingPathComponent("install-update.sh")
+            try script.write(to: scriptURL, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: scriptURL.path)
 
-        let helper = Process()
-        helper.executableURL = URL(fileURLWithPath: "/bin/sh")
-        helper.arguments = [scriptURL.path, "\(pid)", newApp.path, currentAppPath, stagingDir.path, saverInstallDir]
-        helper.standardOutput = FileHandle.nullDevice
-        helper.standardError = FileHandle.nullDevice
-        try helper.run()
+            let helper = Process()
+            helper.executableURL = URL(fileURLWithPath: "/bin/sh")
+            helper.arguments = [scriptURL.path, "\(pid)", newApp.path, currentAppPath, stagingDir.path, saverInstallDir]
+            helper.standardOutput = FileHandle.nullDevice
+            helper.standardError = FileHandle.nullDevice
+            try helper.run()
+        } catch {
+            try? FileManager.default.removeItem(at: stagingDir)
+            throw error
+        }
     }
 
     nonisolated static func isVersion(_ candidate: String, newerThan current: String) -> Bool {

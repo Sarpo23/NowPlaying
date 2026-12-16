@@ -19,6 +19,7 @@ final class NowPlayingSaverView: ScreenSaverView {
     private var cardHost: NSView?
     private var isActive = true
     private var pausedForSleep = false
+    private var didNotifyStop = false
     private nonisolated(unsafe) var stopObserver: NSObjectProtocol?
     private nonisolated(unsafe) var sleepObserver: NSObjectProtocol?
     private nonisolated(unsafe) var wakeObserver: NSObjectProtocol?
@@ -45,6 +46,11 @@ final class NowPlayingSaverView: ScreenSaverView {
         host.autoresizingMask = [.width, .height]
         addSubview(host)
         cardHost = host
+        // Match the display up front so secondary monitors render at their own size on init
+        // and the primary display doesn't trigger a redundant reload/melt in viewDidMoveToWindow.
+        if !isPreview {
+            state.screen = NSScreen.screens.first { $0.frame.size == frame.size }
+        }
         // Start on the backdrop as soon as the host creates the view, which is a moment before
         // it puts it on screen: by then the colours are usually ready, instead of the saver
         // opening on black (this call was dropped on 20 Nov and the black start came with it).
@@ -113,13 +119,15 @@ final class NowPlayingSaverView: ScreenSaverView {
     private func pauseAll() {
         isActive = false
         model.isShown = false
-        wall.setRunning(false)
+        wall.tearDown()
         backdrop.setRunning(false)
+        goldHalo.tearDown()
     }
 
     override func startAnimation() {
         super.startAnimation()
         pausedForSleep = false
+        didNotifyStop = false
         isActive = true
         model.isShown = true
         backdrop.setMotionEnabled(motionEnabled)
@@ -145,7 +153,8 @@ final class NowPlayingSaverView: ScreenSaverView {
     }
 
     private func notifySaverStoppedIfNeeded() {
-        guard !isThumbnail else { return }
+        guard !isThumbnail, !didNotifyStop else { return }
+        didNotifyStop = true
         DistributedNotificationCenter.default().postNotificationName(
             Notification.Name("samuel.NowPlaying.saverDidStop"),
             object: nil, userInfo: nil, deliverImmediately: true
@@ -229,21 +238,35 @@ final class NowPlayingSaverView: ScreenSaverView {
         wall.setRunning(!hasTrack)
         backdrop.setRunning(hasTrack)
         backdrop.setPlaying(json["isPlaying"] as? Bool ?? false)
-        withAnimation(.easeInOut(duration: 0.5)) {
-            state.hasTrack   = hasTrack
-            model.title      = json["title"] as? String ?? ""
-            model.artist     = json["artist"] as? String ?? ""
-            model.album      = json["album"] as? String ?? ""
-            model.isPlaying  = json["isPlaying"] as? Bool ?? false
-            model.isGolden   = json["golden"] as? Bool ?? false
-            model.isRed      = json["red"] as? Bool ?? false
-            goldHalo.setRed(model.isRed)
-            model.credit     = (json["credit"] as? String).flatMap { $0.isEmpty ? nil : $0 }
-            goldHalo.setVisible(hasTrack && model.isGolden)
+        let nextTitle = json["title"] as? String ?? ""
+        let nextArtist = json["artist"] as? String ?? ""
+        let nextAlbum = json["album"] as? String ?? ""
+        let nextPlaying = json["isPlaying"] as? Bool ?? false
+        let nextGolden = json["golden"] as? Bool ?? false
+        let nextRed = json["red"] as? Bool ?? false
+        let nextCredit = (json["credit"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        if state.hasTrack != hasTrack || model.title != nextTitle || model.artist != nextArtist
+            || model.album != nextAlbum || model.isPlaying != nextPlaying || model.isGolden != nextGolden
+            || model.isRed != nextRed || model.credit != nextCredit {
+            withAnimation(.easeInOut(duration: 0.5)) {
+                if state.hasTrack != hasTrack { state.hasTrack = hasTrack }
+                if model.title != nextTitle { model.title = nextTitle }
+                if model.artist != nextArtist { model.artist = nextArtist }
+                if model.album != nextAlbum { model.album = nextAlbum }
+                if model.isPlaying != nextPlaying { model.isPlaying = nextPlaying }
+                if model.isGolden != nextGolden { model.isGolden = nextGolden }
+                if model.isRed != nextRed { model.isRed = nextRed }
+                if model.credit != nextCredit { model.credit = nextCredit }
+            }
         }
-        model.source       = (json["source"] as? String).flatMap(Source.init(rawValue:)) ?? .music
-        model.isFavorite   = json["favorite"] as? Bool
-        model.outputSymbol = json["output"] as? String ?? "laptopcomputer"
+        goldHalo.setRed(model.isRed)
+        goldHalo.setVisible(hasTrack && model.isGolden)
+        let nextSource = (json["source"] as? String).flatMap(Source.init(rawValue:)) ?? .music
+        if model.source != nextSource { model.source = nextSource }
+        let nextFavorite = json["favorite"] as? Bool
+        if model.isFavorite != nextFavorite { model.isFavorite = nextFavorite }
+        let nextOutput = json["output"] as? String ?? "laptopcomputer"
+        if model.outputSymbol != nextOutput { model.outputSymbol = nextOutput }
         model.position     = json["position"] as? Double ?? 0
         model.duration     = json["duration"] as? Double ?? 0
         model.positionDate = (json["sampledAt"] as? Double).map { Date(timeIntervalSince1970: $0) } ?? Date()
@@ -253,7 +276,8 @@ final class NowPlayingSaverView: ScreenSaverView {
         // Its own card waits a moment after the saver starts: the Mac usually locks a beat
         // later and the app's lock-screen card grows in at this same spot, and for that beat
         // both showed — the saver's already full-size behind the growing one ("double").
-        state.showsCard = isThumbnail || (cardMayShow && !(json["locked"] as? Bool ?? false))
+        let nextShowsCard = isThumbnail || (cardMayShow && !(json["locked"] as? Bool ?? false))
+        if state.showsCard != nextShowsCard { state.showsCard = nextShowsCard }
 
         if let name = json["cover"] as? String {
             let url = Self.folder.appendingPathComponent(name)
@@ -453,6 +477,8 @@ final class SaverBackdropView: NSView {
                 completion?(false)
                 return
             }
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
             if let shadeImg = rendered.shading {
                 self.shadingSize = points
                 self.shading.contents = shadeImg
@@ -473,6 +499,7 @@ final class SaverBackdropView: NSView {
                 }
                 field.contents = rendered.colours
             }
+            CATransaction.commit()
             self.revealIfPending()
             completion?(true)
         }
@@ -682,7 +709,7 @@ final class CoverWallView: NSView {
             }
         } else {
             stopDrift()
-            // Cancel any in-flight decode and drop tile bitmaps while hidden, keeping
+            // Cancel any in-flight decode/rebuild and drop tile bitmaps while hidden, keeping
             // `folderStamp` intact so waking with unchanged strips resumes without re-decoding.
             loadGeneration += 1
             isLoadingCovers = false
@@ -692,6 +719,25 @@ final class CoverWallView: NSView {
             context.duration = 0.8
             animator().alphaValue = running ? 1 : 0
         }
+    }
+
+    /// Releases all baked row strips and shading bitmaps when the saver view detaches from its
+    /// window (`legacyScreenSaver` retains old instances, so holding these leaks ~80 MB/display).
+    func tearDown() {
+        isRunning = false
+        stopDrift()
+        loadGeneration += 1
+        isLoadingCovers = false
+        covers = []
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        container.sublayers?.forEach { $0.removeFromSuperlayer() }
+        rowSpecs = []
+        shading.contents = nil
+        shadingSize = .zero
+        builtSize = .zero
+        CATransaction.commit()
+        alphaValue = 0
     }
 
     func setMotionEnabled(_ enabled: Bool) {
@@ -783,69 +829,87 @@ final class CoverWallView: NSView {
             return
         }
         builtSize = bounds.size
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        container.sublayers?.forEach { $0.removeFromSuperlayer() }
-        rowSpecs = []
-        shade.frame = bounds
-        shading.frame = bounds
-        defer { CATransaction.commit() }
-
-        let shadingExtent = CGSize(width: bounds.width.rounded(.up), height: bounds.height.rounded(.up))
-        if shadingExtent != shadingSize {
-            shadingSize = shadingExtent
-            shading.contents = CoverBackdrop.context.createCGImage(
-                CoverBackdrop.shading(size: shadingExtent), from: CGRect(origin: .zero, size: shadingExtent))
-        }
+        let targetBounds = bounds
+        let coversSnapshot = covers
+        let needsShading = CGSize(width: targetBounds.width.rounded(.up), height: targetBounds.height.rounded(.up)) != shadingSize
+        let shadingExtent = CGSize(width: targetBounds.width.rounded(.up), height: targetBounds.height.rounded(.up))
 
         // The tilted wall is drawn larger than the screen so its corners never show.
-        let span = hypot(bounds.width, bounds.height) * 1.05
-        container.bounds = CGRect(x: 0, y: 0, width: span, height: span)
-        container.position = CGPoint(x: bounds.midX, y: bounds.midY)
-        container.transform = CATransform3DMakeRotation(Self.tilt, 0, 0, 1)
-
-        let unit = bounds.height / 1117                 // sizes follow the screen (and the small preview)
+        let span = hypot(targetBounds.width, targetBounds.height) * 1.05
+        let unit = targetBounds.height / 1117                 // sizes follow the screen (and the small preview)
         let gap = Self.gap * unit
-        let rowCount = Int(ceil(span / (bounds.height / CGFloat(Self.rows))))
+        let rowCount = Int(ceil(span / (targetBounds.height / CGFloat(Self.rows))))
         let tile = (span - gap * CGFloat(rowCount - 1)) / CGFloat(rowCount)
         let step = tile + gap
-        let perLoop = Int(ceil(span / step)) + 1        // tiles in one seamless loop segment
+        let perLoop = Int(ceil(span / step)) + 1              // tiles in one seamless loop segment
         let loopWidth = CGFloat(perLoop) * step
 
-        for row in 0..<rowCount {
-            let rowLayer = CALayer()
-            rowLayer.anchorPoint = .zero
-            rowLayer.bounds = CGRect(x: 0, y: 0, width: loopWidth * 2, height: tile)
-            let startX = -CGFloat(row % 3) * step / 3   // stagger the rows
-            rowLayer.position = CGPoint(x: startX, y: CGFloat(row) * step)
-            // Pre-bake one loop segment into a single image with rounded corners already clipped:
-            // moves 2 flat unmasked layers per row instead of ~20 individually masked tile layers.
-            if let strip = Self.renderRowStrip(row: row, perLoop: perLoop, tile: tile, gap: gap,
-                                               covers: covers) {
-                for half in 0..<2 {
-                    let segment = CALayer()
-                    segment.contents = strip
-                    segment.contentsGravity = .resize
-                    segment.frame = CGRect(x: CGFloat(half) * loopWidth, y: 0, width: loopWidth, height: tile)
-                    rowLayer.addSublayer(segment)
+        loadGeneration += 1
+        let gen = loadGeneration
+        Task { [weak self] in
+            let rendered: (shading: CGImage?, strips: [CGImage?]) = await Task.detached(priority: .utility) {
+                let shadeImg = needsShading
+                    ? CoverBackdrop.context.createCGImage(
+                        CoverBackdrop.shading(size: shadingExtent),
+                        from: CGRect(origin: .zero, size: shadingExtent))
+                    : nil
+                var strips: [CGImage?] = []
+                strips.reserveCapacity(rowCount)
+                for row in 0..<rowCount {
+                    strips.append(CoverWallView.renderRowStrip(
+                        row: row, perLoop: perLoop, tile: tile, gap: gap, covers: coversSnapshot))
                 }
-            }
-            container.addSublayer(rowLayer)
+                return (shadeImg, strips)
+            }.value
+            guard let self, gen == self.loadGeneration, self.isRunning, self.bounds.size == targetBounds.size else { return }
 
-            let duration = CFTimeInterval(loopWidth / max(Self.speed * unit, 0.1))
-            rowSpecs.append(RowSpec(
-                layer: rowLayer, startX: startX, loopWidth: loopWidth,
-                leftward: row % 2 == 0, duration: duration,
-                timeOffset: duration * Double(row) / Double(rowCount)
-            ))
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            self.container.sublayers?.forEach { $0.removeFromSuperlayer() }
+            self.rowSpecs = []
+            self.shade.frame = targetBounds
+            self.shading.frame = targetBounds
+            if let shadeImg = rendered.shading {
+                self.shadingSize = shadingExtent
+                self.shading.contents = shadeImg
+            }
+            self.container.bounds = CGRect(x: 0, y: 0, width: span, height: span)
+            self.container.position = CGPoint(x: targetBounds.midX, y: targetBounds.midY)
+            self.container.transform = CATransform3DMakeRotation(Self.tilt, 0, 0, 1)
+
+            for row in 0..<rowCount {
+                let rowLayer = CALayer()
+                rowLayer.anchorPoint = .zero
+                rowLayer.bounds = CGRect(x: 0, y: 0, width: loopWidth * 2, height: tile)
+                let startX = -CGFloat(row % 3) * step / 3   // stagger the rows
+                rowLayer.position = CGPoint(x: startX, y: CGFloat(row) * step)
+                if let strip = rendered.strips[row] {
+                    for half in 0..<2 {
+                        let segment = CALayer()
+                        segment.contents = strip
+                        segment.contentsGravity = .resize
+                        segment.frame = CGRect(x: CGFloat(half) * loopWidth, y: 0, width: loopWidth, height: tile)
+                        rowLayer.addSublayer(segment)
+                    }
+                }
+                self.container.addSublayer(rowLayer)
+
+                let duration = CFTimeInterval(loopWidth / max(Self.speed * unit, 0.1))
+                self.rowSpecs.append(RowSpec(
+                    layer: rowLayer, startX: startX, loopWidth: loopWidth,
+                    leftward: row % 2 == 0, duration: duration,
+                    timeOffset: duration * Double(row) / Double(rowCount)
+                ))
+            }
+            CATransaction.commit()
+            if self.motionEnabled { self.startDrift() }
         }
-        if motionEnabled { startDrift() }
     }
 
     /// Pre-renders one seamless row segment (width `perLoop * (tile + gap)`, height `tile`) with
     /// rounded corners baked in, eliminating per-frame masking of ~140 sublayers on the GPU.
-    private static func renderRowStrip(row: Int, perLoop: Int, tile: CGFloat, gap: CGFloat,
-                                       covers: [CGImage]) -> CGImage? {
+    private nonisolated static func renderRowStrip(row: Int, perLoop: Int, tile: CGFloat, gap: CGFloat,
+                                                   covers: [CGImage]) -> CGImage? {
         let step = tile + gap
         let width = max(Int((CGFloat(perLoop) * step).rounded(.up)), 1)
         let height = max(Int(tile.rounded(.up)), 1)
@@ -904,6 +968,7 @@ final class GoldHaloView: NSView {
         rim.shouldRasterize = true
         layer?.addSublayer(rim)
         alphaValue = 0
+        isHidden = true
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
@@ -920,7 +985,7 @@ final class GoldHaloView: NSView {
 
     /// The ring sits just outside the screen; only its glow reaches in.
     private func shape() {
-        guard bounds.width > 0, bounds.height > 0 else { return }
+        guard isOn, bounds.width > 0, bounds.height > 0 else { return }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         let reach = max(bounds.width, bounds.height) * 0.045       // how far the light comes in
@@ -931,11 +996,11 @@ final class GoldHaloView: NSView {
         ring.frame = bounds
         ring.path = path
         ring.shadowRadius = reach
-        ring.rasterizationScale = window?.backingScaleFactor ?? 2
+        ring.rasterizationScale = 1
         rim.frame = bounds
         rim.path = path
         rim.shadowRadius = reach * 0.18
-        rim.rasterizationScale = ring.rasterizationScale
+        rim.rasterizationScale = 1
         CATransaction.commit()
     }
 
@@ -956,9 +1021,29 @@ final class GoldHaloView: NSView {
     func setVisible(_ visible: Bool) {
         guard visible != isOn else { return }
         isOn = visible
-        NSAnimationContext.runAnimationGroup { context in
+        if visible {
+            isHidden = false
+            shape()
+        }
+        NSAnimationContext.runAnimationGroup({ context in
             context.duration = 1.2
             animator().alphaValue = visible ? 1 : 0
-        }
+        }, completionHandler: { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, !self.isOn else { return }
+                self.isHidden = true
+                self.ring.path = nil
+                self.rim.path = nil
+            }
+        })
+    }
+
+    /// Releases the rasterised GPU surfaces when the saver view detaches from its window.
+    func tearDown() {
+        isOn = false
+        alphaValue = 0
+        isHidden = true
+        ring.path = nil
+        rim.path = nil
     }
 }

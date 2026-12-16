@@ -44,7 +44,8 @@ PY
 echo "Building Release..."
 xcodebuild -project "$ROOT/NowPlaying.xcodeproj" -scheme NowPlaying -configuration Release -allowProvisioningUpdates build >/tmp/nowplaying-release-build.log
 
-APP_PATH=$(ls -dt "$HOME"/Library/Developer/Xcode/DerivedData/NowPlaying-*/Build/Products/Release/NowPlaying.app | head -n 1)
+BUILT_DIR=$(xcodebuild -project "$ROOT/NowPlaying.xcodeproj" -scheme NowPlaying -configuration Release -showBuildSettings 2>/dev/null | awk -F ' = ' '$1 ~ /BUILT_PRODUCTS_DIR$/ { dir = $2 } END { print dir }')
+APP_PATH="$BUILT_DIR/NowPlaying.app"
 if [ ! -d "$APP_PATH" ]; then
     echo "Error: Built NowPlaying.app not found." >&2
     exit 1
