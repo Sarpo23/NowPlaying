@@ -107,16 +107,16 @@ struct SettingsView: View {
     @State private var saverMotion: Bool
     @State private var wallPlaylist: String
     @State private var wallSource: String
-    @State private var saverInstallState: SaverInstallState = .check()
+    @State private var saverInstallState: SaverInstallState = .installed
     @ObservedObject private var updater = AppUpdater.shared
 
-    private enum SaverInstallState {
+    private enum SaverInstallState: Sendable {
         case notInstalled
         case updateAvailable
         case installed
         case missingBundle
 
-        static func check() -> SaverInstallState {
+        nonisolated static func check() -> SaverInstallState {
             guard let bundled = Bundle.main.url(forResource: "NowPlaying", withExtension: "saver") else {
                 return .missingBundle
             }
@@ -127,6 +127,11 @@ struct SettingsView: View {
             }
             let bundledBin = bundled.appendingPathComponent("Contents/MacOS/NowPlayingSaver")
             let installedBin = installed.appendingPathComponent("Contents/MacOS/NowPlayingSaver")
+            let sizeA = try? bundledBin.resourceValues(forKeys: [.fileSizeKey]).fileSize
+            let sizeB = try? installedBin.resourceValues(forKeys: [.fileSizeKey]).fileSize
+            if let sizeA, let sizeB, sizeA != sizeB {
+                return .updateAvailable
+            }
             if let a = try? Data(contentsOf: bundledBin),
                let b = try? Data(contentsOf: installedBin),
                a == b {
@@ -202,6 +207,7 @@ struct SettingsView: View {
             }
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
                 viewportHeight = height
+                fitWindowIfPending()
             }
 
             Divider()
@@ -219,14 +225,17 @@ struct SettingsView: View {
         .frame(width: Self.width)
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
             totalHeight = height
+            fitWindowIfPending()
         }
         .onAppear {
             fitPending = true
+            fitWindowIfPending()
             refreshPreview()
         }
         .onChange(of: tab) { _, newTab in
             fitPending = true
             if newTab == .widget { refreshPreview() }
+            if newTab == .screenSaver { refreshSaverInstallState() }
         }
         .onDisappear {
             if pendingWidgetReload != nil {
@@ -508,11 +517,18 @@ struct SettingsView: View {
     /// instead of scrolling.
     /// Asks the window to fit the open tab (tab bar + whole tab + footer), once.
     private func fitWindowIfPending() {
-        guard fitPending, tabHeight > 0, totalHeight > 0 else { return }
+        guard fitPending, tabHeight > 0, viewportHeight > 0, totalHeight > 0 else { return }
         fitPending = false
         let wanted = totalHeight - viewportHeight + tabHeight
         // After this layout pass, not during it.
         DispatchQueue.main.async { onHeightChange(wanted) }
+    }
+
+    private func refreshSaverInstallState() {
+        Task {
+            let state = await Task.detached(priority: .utility) { SaverInstallState.check() }.value
+            saverInstallState = state
+        }
     }
 
     private func settingsForm<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
@@ -679,6 +695,7 @@ struct SettingsView: View {
             pendingWidgetReload = Task {
                 try? await Task.sleep(nanoseconds: 350_000_000)
                 guard !Task.isCancelled else { return }
+                pendingWidgetReload = nil
                 WidgetCenter.shared.reloadAllTimelines()
             }
         }
@@ -701,7 +718,7 @@ struct SettingsView: View {
             kill.executableURL = URL(fileURLWithPath: "/usr/bin/killall")
             kill.arguments = ["legacyScreenSaver"]
             try? kill.run()
-            saverInstallState = .check()
+            refreshSaverInstallState()
         } catch {
             NSSound.beep()
         }
@@ -734,24 +751,34 @@ struct SettingsView: View {
               let src = panel.url,
               let dest = SettingsView.backgroundURL else { return }
 
-        // Re-encode to a JPEG capped at 1600 px so the widget always reads one predictable,
-        // widget-sized file. A full-resolution photo (often 10+ MB) would have to be decoded
-        // and blurred by the widget for every timeline entry — slow, and close to the memory
-        // limit that blanks the widget. ImageIO decodes straight at the target size and
-        // applies EXIF rotation, so sideways phone photos come out upright.
-        let opts: [CFString: Any] = [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceThumbnailMaxPixelSize: 1600,
-            kCGImageSourceCreateThumbnailWithTransform: true,
-        ]
-        guard let isrc = CGImageSourceCreateWithURL(src as CFURL, nil),
-              let cg = CGImageSourceCreateThumbnailAtIndex(isrc, 0, opts as CFDictionary),
-              let jpeg = NSBitmapImageRep(cgImage: cg)
-                  .representation(using: .jpeg, properties: [.compressionFactor: 0.9])
-        else { return }
-        try? jpeg.write(to: dest, options: .atomic)
-        backgroundImage = NSImage(contentsOf: dest)
-        save(immediateReload: true)
+        // Re-encode to a JPEG capped at 1600 px off the main thread so large photos never stall
+        // the Settings UI and the widget always reads one predictable, widget-sized file.
+        Task {
+            let result: CGImage? = await Task.detached(priority: .userInitiated) {
+                let opts: [CFString: Any] = [
+                    kCGImageSourceCreateThumbnailFromImageAlways: true,
+                    kCGImageSourceThumbnailMaxPixelSize: 1600,
+                    kCGImageSourceCreateThumbnailWithTransform: true,
+                ]
+                guard let isrc = CGImageSourceCreateWithURL(src as CFURL, nil),
+                      let cg = CGImageSourceCreateThumbnailAtIndex(isrc, 0, opts as CFDictionary),
+                      let jpeg = NSBitmapImageRep(cgImage: cg)
+                          .representation(using: .jpeg, properties: [.compressionFactor: 0.9])
+                else { return nil }
+                do {
+                    try jpeg.write(to: dest, options: .atomic)
+                    return cg
+                } catch {
+                    return nil
+                }
+            }.value
+            guard let cg = result else {
+                NSSound.beep()
+                return
+            }
+            backgroundImage = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+            save(immediateReload: true)
+        }
     }
 
     /// Remove the custom picture; the widget falls back to the album cover.

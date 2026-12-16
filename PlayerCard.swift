@@ -755,29 +755,26 @@ private struct ProgressRow: View {
 
     var body: some View {
         let pausedTick = scrubPosition != nil || !model.isPlaying || !model.isShown
-        HStack(spacing: 7) {
-            TimelineView(.animation(minimumInterval: 1, paused: pausedTick)) { context in
-                let elapsed = scrubPosition ?? model.elapsed(at: context.date)
+        TimelineView(.animation(minimumInterval: 1, paused: pausedTick)) { context in
+            let elapsed = scrubPosition ?? model.elapsed(at: context.date)
+            HStack(spacing: 7) {
                 Text(Self.format(elapsed))
                     .frame(width: 32, alignment: .leading)
-            }
-            SmoothProgressBar(
-                position: model.position,
-                duration: model.duration,
-                positionDate: model.positionDate,
-                isPlaying: model.isPlaying,
-                isShown: model.isShown,
-                isGolden: model.isGolden,
-                isInteractive: isInteractive,
-                onScrub: { scrubPosition = $0 },
-                onSeek: onSeek
-            )
-            // 12 pt tall to grab, but laid out as the old 3 pt bar so the card (and the saver's
-            // copy of it) keeps its exact size and spacing.
-            .frame(height: 12)
-            .frame(height: 3)
-            TimelineView(.animation(minimumInterval: 1, paused: pausedTick)) { context in
-                let elapsed = scrubPosition ?? model.elapsed(at: context.date)
+                SmoothProgressBar(
+                    position: model.position,
+                    duration: model.duration,
+                    positionDate: model.positionDate,
+                    isPlaying: model.isPlaying,
+                    isShown: model.isShown,
+                    isGolden: model.isGolden,
+                    isInteractive: isInteractive,
+                    onScrub: { scrubPosition = $0 },
+                    onSeek: onSeek
+                )
+                // 12 pt tall to grab, but laid out as the old 3 pt bar so the card (and the saver's
+                // copy of it) keeps its exact size and spacing.
+                .frame(height: 12)
+                .frame(height: 3)
                 Text(model.duration > 0 ? "-" + Self.format(model.duration - elapsed) : "")
                     .frame(width: 36, alignment: .trailing)
             }
@@ -1000,8 +997,13 @@ final class SmoothProgressBarView: NSView {
         updateTicking()
     }
 
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        updateTicking()
+    }
+
     private func updateTicking() {
-        let shouldTick = isPlaying && isShown && duration > 0
+        let shouldTick = window != nil && isPlaying && isShown && duration > 0
         if shouldTick {
             guard ticker == nil else { return }
             let timer = Timer(timeInterval: 1 / Self.updatesPerSecond, repeats: true) { [weak self] _ in
@@ -1415,7 +1417,7 @@ private struct UpNextList: View {
                 switch state {
                 case .tracks(let tracks) where !tracks.isEmpty:
                     ScrollView(.vertical, showsIndicators: false) {
-                        VStack(spacing: 0) {
+                        LazyVStack(spacing: 0) {
                             ForEach(Array(tracks.enumerated()), id: \.element.id) { index, track in
                                 UpNextRow(track: track, showsSeparator: index < tracks.count - 1) {
                                     play(track)
@@ -1500,6 +1502,7 @@ private struct UpNextRow: View {
     let showsSeparator: Bool
     let action: () -> Void
     @State private var isHovered = false
+    @State private var decodedArtwork: NSImage?
 
     private static let thumb: CGFloat = 42
 
@@ -1541,12 +1544,18 @@ private struct UpNextRow: View {
         .onHover { hovering in
             withAnimation(.easeOut(duration: 0.12)) { isHovered = hovering }
         }
+        .task(id: track.artwork) {
+            let data = track.artwork
+            decodedArtwork = await Task.detached(priority: .userInitiated) {
+                data.flatMap(NSImage.init(data:))
+            }.value
+        }
     }
 
     private var cover: some View {
         let shape = RoundedRectangle(cornerRadius: 5, style: .continuous)
         return ZStack {
-            if let data = track.artwork, let image = NSImage(data: data) {
+            if let image = decodedArtwork {
                 Image(nsImage: image)
                     .resizable()
                     .interpolation(.high)

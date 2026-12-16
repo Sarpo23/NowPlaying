@@ -4,6 +4,7 @@
 #import <Foundation/Foundation.h>
 #import <objc/runtime.h>
 #import <dlfcn.h>
+#include <math.h>
 
 typedef void (*GetInfoFn)(dispatch_queue_t, void (^)(NSDictionary *));
 typedef void (*GetPIDFn)(dispatch_queue_t, void (^)(int));
@@ -85,7 +86,7 @@ static NSDictionary *fetchQueue(void) {
     [cfg setPlaybackQueueRequest:pqReq];
     [cfg setSingleShot:YES];
 
-    id ctrl = [[ctrlCls alloc] initWithConfiguration:cfg];
+    __attribute__((objc_precise_lifetime)) id ctrl = [[ctrlCls alloc] initWithConfiguration:cfg];
     // Filled inside the completion and only read after it signals, so a late answer (past the
     // timeout) never changes the list while it's being turned into JSON.
     __block NSArray *result = nil;
@@ -116,7 +117,7 @@ static NSDictionary *fetchQueue(void) {
                     @"title": title,
                     @"artist": artist ?: @"",
                     @"album": album ?: @"",
-                    @"duration": @(dur > 0 ? dur : 0),
+                    @"duration": @((isfinite(dur) && dur > 0) ? dur : 0),
                 }];
             }
         }
@@ -139,7 +140,7 @@ static NSDictionary *playQueueItem(NSString *itemID) {
     id dest = [destCls localDestination];
     id cfg = [[cfgCls alloc] initWithDestination:dest];
     [cfg setSingleShot:YES];
-    id ctrl = [[ctrlCls alloc] initWithConfiguration:cfg];
+    __attribute__((objc_precise_lifetime)) id ctrl = [[ctrlCls alloc] initWithConfiguration:cfg];
     __block BOOL ok = NO;
     dispatch_semaphore_t done = dispatch_semaphore_create(0);
     // 131 = kMRPlayItemInPlaybackQueue

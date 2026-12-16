@@ -321,7 +321,7 @@ final class ScreenSaverBridge {
             write(state)
             // Remove older cover-*.jpg files ONLY after state.json points at the new cover,
             // and only delete files strictly older than `keep` so rapid skips can't race.
-            if let keep = resolvedCover {
+            if let keep = resolvedCover, keep != prevCoverName {
                 Task.detached(priority: .background) {
                     let fm = FileManager.default
                     let files = (try? fm.contentsOfDirectory(at: Self.folder, includingPropertiesForKeys: nil)) ?? []

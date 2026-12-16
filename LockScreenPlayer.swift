@@ -55,6 +55,10 @@ private final class SkyLightSpace {
         }
         connection = mainConnection()
         space = create(connection, 1, 0)
+        guard space != 0 else {
+            lockLog.error("SkyLight space creation returned 0 — lock-screen player disabled")
+            return nil
+        }
         showSpaces = show
         hideSpaces = symbol("SLSHideSpaces", as: HideSpaces.self)
         addWindows = add
@@ -421,7 +425,7 @@ final class LockScreenPlayer {
         saverWatchTimer?.invalidate()
         saverWatchTimer = nil
         saverStartedAt = running ? Date() : nil
-        if running, !screensAsleep { watchForSaverDismissal() }
+        if running, !screensAsleep, canShowCard, poller.activeTrack != nil { watchForSaverDismissal() }
         if running { closeOverlays() }   // sheets go with the buttons
         // While unlocked panels are retiring off screen, leave `model` untouched until `retire`
         // resets it cleanly so a late `saverDidStop` from the dying saver host never dirties them.
@@ -542,8 +546,11 @@ final class LockScreenPlayer {
             model.duration     = progress.duration
             model.positionDate = Date()
             let favorite = poller.favoriteOverride(for: poller.current?.key) ?? progress.favorite
-            model.isFavorite   = favorite
-            if let favorite { model.isGolden = MusicPoller.showsGold(favorite: favorite) }
+            if favorite != model.isFavorite { model.isFavorite = favorite }
+            if let favorite {
+                let golden = MusicPoller.showsGold(favorite: favorite)
+                if golden != model.isGolden { model.isGolden = golden }
+            }
         }
     }
 
@@ -683,11 +690,11 @@ final class LockScreenPlayer {
         pendingRemoteVolume = volume
         guard !isApplyingRemoteVolume else { return }
         isApplyingRemoteVolume = true
-        let airPlayID = selectedAirPlayID
-        let source = model.source
         Task {
             while let next = self.pendingRemoteVolume {
                 self.pendingRemoteVolume = nil
+                let airPlayID = self.selectedAirPlayID
+                let source = self.model.source
                 await Task.detached(priority: .userInitiated) {
                     if let airPlayID {
                         MusicPoller.setAirPlayVolume(next, persistentID: airPlayID)
@@ -864,6 +871,9 @@ final class LockScreenPlayer {
             panel.orderFrontRegardless()
             if !isPreview { skyLight?.adopt(panel) }
         }
+        if saverStartedAt != nil, !screensAsleep, saverWatchTimer == nil {
+            watchForSaverDismissal()
+        }
         guard !model.isShown else { return }
         withAnimation(.smooth(duration: 0.6)) { model.isShown = true }
     }
@@ -871,6 +881,8 @@ final class LockScreenPlayer {
     private func hide() {
         hideTask?.cancel()
         hideTask = nil
+        saverWatchTimer?.invalidate()
+        saverWatchTimer = nil
         if !isLocked || screensAsleep || poller.activeTrack == nil {
             poller.releaseMediaKeys()
         }

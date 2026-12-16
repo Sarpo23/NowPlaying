@@ -196,25 +196,31 @@ struct NowPlayingProvider: TimelineProvider {
         let title = appAlive ? (d?.string(forKey: "trackTitle") ?? "") : ""
         let artist = appAlive ? (d?.string(forKey: "trackArtist") ?? "") : ""
         let isPlaying = appAlive && (d?.bool(forKey: "isPlaying") ?? false)
+        let alreadyIdle = WidgetFaceModel.songIsIdle(at: date, in: d)
+        let largeFullCover = d?.bool(forKey: WidgetFaceModel.largeFullCoverKey) ?? false
         let blur = (d?.object(forKey: "backgroundBlur") as? Double) ?? 30
         let posX = (d?.object(forKey: "backgroundPosX") as? Double) ?? 0.5
         let posY = (d?.object(forKey: "backgroundPosY") as? Double) ?? 0.5
-        // Pre-bake the backdrop once (custom picture wins over album cover).
         let bgURL = container?.appendingPathComponent("background.jpg")
         let artURL = container?.appendingPathComponent("artwork.jpg")
+        // Only the large face shows the sharp cover, and only when a song is actually active.
+        let cover: NSImage? = (family == .systemLarge && !title.isEmpty && !alreadyIdle)
+            ? artURL.flatMap { decodeSmall($0, maxEdge: 640) } : nil
+        // Pre-bake the backdrop once (custom picture wins over album cover). Skip when the large
+        // full-cover layout is playing: every entry in the timeline uses `cover` directly.
+        let skipBackdrop = family == .systemLarge && largeFullCover && isPlaying && cover != nil
         let bakedBackdrop: NSImage?
-        if let bgURL, FileManager.default.fileExists(atPath: bgURL.path),
+        if skipBackdrop {
+            bakedBackdrop = nil
+        } else if let bgURL, FileManager.default.fileExists(atPath: bgURL.path),
            let baked = bakeBackdrop(from: bgURL, isCustom: true, family: family, blur: blur, posX: posX, posY: posY) {
             bakedBackdrop = baked
-        } else if let artURL, FileManager.default.fileExists(atPath: artURL.path),
+        } else if appAlive, let artURL, FileManager.default.fileExists(atPath: artURL.path),
                   let baked = bakeBackdrop(from: artURL, isCustom: false, family: family, blur: blur, posX: posX, posY: posY) {
             bakedBackdrop = baked
         } else {
             bakedBackdrop = nil
         }
-        // Only the large face shows the sharp cover, and only when a song is actually up.
-        let cover: NSImage? = (family == .systemLarge && !title.isEmpty)
-            ? artURL.flatMap { decodeSmall($0, maxEdge: 640) } : nil
         let size = d?.double(forKey: "clockFontSize") ?? 0
         return WidgetFaceModel(
             date: date,
