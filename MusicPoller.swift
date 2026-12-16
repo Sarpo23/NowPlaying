@@ -244,6 +244,8 @@ class MusicPoller: NSObject {
                        name: NSWorkspace.screensDidSleepNotification, object: nil)
         ws.addObserver(self, selector: #selector(screensDidWake(_:)),
                        name: NSWorkspace.screensDidWakeNotification, object: nil)
+        ws.addObserver(self, selector: #selector(screensDidWake(_:)),
+                       name: NSWorkspace.didWakeNotification, object: nil)
     }
 
     @objc private func screensDidSleep(_ note: Notification) {
@@ -253,15 +255,20 @@ class MusicPoller: NSObject {
     }
 
     @objc private func screensDidWake(_ note: Notification) {
-        let sleptFor = screensSleptAt.map { Date().timeIntervalSince($0) } ?? 0
+        let now = Date()
+        let sleptFor = screensSleptAt.map { now.timeIntervalSince($0) } ?? 0
+        let lastBeat = Self.groupDefaults?.double(forKey: "appHeartbeat") ?? 0
+        let beatAge = now.timeIntervalSince1970 - lastBeat
         screensAsleep = false
         screensSleptAt = nil
+        // Refresh the heartbeat immediately on wake (both display wake and full system wake)
+        // so WidgetKit never sees a stale heartbeat after sleep.
+        Self.groupDefaults?.set(now.timeIntervalSince1970, forKey: "appHeartbeat")
         startSafetyTimer()
         poll()
-        // If displays slept long enough that WidgetKit's heartbeat check (< 300 s) may have
-        // blanked the track while the Mac stayed awake, refresh the widget once awake.
-        if sleptFor >= 240, current != nil {
-            Self.groupDefaults?.set(Date().timeIntervalSince1970, forKey: "appHeartbeat")
+        // If displays or system slept long enough that WidgetKit's heartbeat check (< 300 s)
+        // or 30-min timeline may have gone stale, force a widget reload even when idle.
+        if sleptFor >= 240 || beatAge >= 240 {
             reloadWidget()
         }
     }

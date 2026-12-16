@@ -215,7 +215,7 @@ struct NowPlayingProvider: TimelineProvider {
         } else if let bgURL, FileManager.default.fileExists(atPath: bgURL.path),
            let baked = bakeBackdrop(from: bgURL, isCustom: true, family: family, blur: blur, posX: posX, posY: posY) {
             bakedBackdrop = baked
-        } else if appAlive, let artURL, FileManager.default.fileExists(atPath: artURL.path),
+        } else if let artURL, FileManager.default.fileExists(atPath: artURL.path),
                   let baked = bakeBackdrop(from: artURL, isCustom: false, family: family, blur: blur, posX: posX, posY: posY) {
             bakedBackdrop = baked
         } else {
