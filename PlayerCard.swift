@@ -450,11 +450,19 @@ struct LockScreenPlayerView: View {
             controlBar
                 // With an overlay open on the cover, a click on the bar (or anywhere else in
                 // the card outside the sheet) just closes it: it falls through to the catcher.
-                // Same while the verse shows: a click outside the cover turns it back.
+                // Same while the verse shows: a click outside the cover falls through to the
+                // controller's full-screen catchers, which turn it back.
                 .allowsHitTesting(!hasOverlay && verse == nil)
+                .overlay {
+                    if verse != nil {
+                        Color.clear
+                            .contentShape(Rectangle())
+                            .onTapGesture { turnBack() }
+                    }
+                }
         }
         .background {
-            if hasOverlay || verse != nil {
+            if hasOverlay {
                 // Not fully clear: macOS lets clicks through pixels it considers transparent,
                 // and at 0.1 % some clicks went to the lock screen instead. ~1 % still reads as
                 // nothing to the eye.
@@ -574,8 +582,9 @@ struct LockScreenPlayerView: View {
         // Shadows sit on a static opaque shape behind the cover so Core Animation never
         // re-rasterises the shadow alpha mask during cover transitions.
         .background {
-            // Hidden while the card turns: the glow and the opaque shadow square behind the cover
-            // don't turn with it, and would show beside the narrowing cover.
+            // The glow is hidden while the card turns (it doesn't turn with it). The shadow square
+            // is hidden the whole time the verse is up: against the verse's light, even back its
+            // shadow read as a dark frame round the card (photo, 18 Dec).
             ZStack {
                 if let glow = (model.isGolden ? model.coverAssets?.goldGlow : nil) ?? model.glow {
                     DissolvingImage(image: glow)
@@ -583,8 +592,17 @@ struct LockScreenPlayerView: View {
                                height: Self.artworkSize + CoverGlow.reach * 2)
                         .offset(y: 20)
                         .opacity(model.isPlaying ? 0.85 : 0.4)
+                        .opacity(isTurning || verse != nil ? 0 : 1)
                         .allowsHitTesting(false)
                 }
+                // Behind the verse, a soft, even gold light instead of the cover's glow: a dark
+                // cover's glow read as a dark border round the light verse.
+                shape
+                    .fill(Color(red: CoverGlow.gold.red, green: CoverGlow.gold.green, blue: CoverGlow.gold.blue))
+                    .frame(width: Self.artworkSize, height: Self.artworkSize)
+                    .blur(radius: 46)
+                    .opacity(verse != nil && !isTurning ? 0.32 : 0)
+                    .allowsHitTesting(false)
                 shape
                     .fill(.black)
                     .frame(width: Self.artworkSize - 1, height: Self.artworkSize - 1)
@@ -592,9 +610,10 @@ struct LockScreenPlayerView: View {
                     .shadow(color: .black.opacity(model.isPlaying ? 0.3 : 0.25), radius: model.isPlaying ? 30 : 16,
                             y: model.isPlaying ? 18 : 10)
                     .allowsHitTesting(false)
+                    .opacity(verse == nil ? 1 : 0)
             }
-            .opacity(isTurning ? 0 : 1)
-            .animation(.easeInOut(duration: 0.25), value: isTurning)
+            .animation(.easeInOut(duration: 0.35), value: isTurning)
+            .animation(.easeInOut(duration: 0.35), value: verse == nil)
         }
         // Like Music's own player: the cover sits back a little while paused.
         .scaleEffect(model.isPlaying ? 1 : 0.9)
