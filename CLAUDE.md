@@ -116,8 +116,12 @@ cover **5 s** turns it over like a card (`CardFlip`) and shows a random verse (`
 no repeat twice in a row). Spanish RVR1960 if Spanish is anywhere in the Mac's languages (the user's Mac
 is English first, Spanish second, and wants Spanish), else KJV. **Always gold** (the user's choice, starred
 or not). A faint ring runs round the edge from 1.5 s; turns back after 10–24 s or on a tap. While turned,
-the cover is a static `Image` (3D rotation doesn't reach `TransitioningCover`'s NSView) and the glow/shadow
-fade out. Haptic: `TrackpadHaptic` drives the motor via private MultitouchSupport because the user keeps
+the cover is a static `Image` (3D rotation doesn't reach `TransitioningCover`'s NSView). Gold Latin cross on
+top (`VerseCross`). Background = even dim like the sheets (a vignette looked like a dark frame). While the verse
+is up the cover's shadow and glow are hidden and a soft even gold light sits behind it (the user saw a dark
+frame from the shadow and from dark covers' glow, 18 Dec; checked off a phone photo with contrast raised).
+Clicks outside close it through the controller's full-screen catchers (`model.showsVerse`,
+`.setShowsVerse`); the bar gets its own tap overlay. Haptic: `TrackpadHaptic` drives the motor via private MultitouchSupport because the user keeps
 "Force Click and haptic feedback" OFF (then `NSHapticFeedbackManager` does nothing).
 
 ## Things the user explicitly does NOT want

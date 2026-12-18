@@ -466,22 +466,20 @@ struct VerseFace: View {
 
     var body: some View {
         ZStack {
+            // The same even dim as the Up Next / sound sheets (`CoverOverlayBackdrop`): a
+            // vignette here read as a dark frame round the verse.
             if let backdrop {
                 Image(decorative: backdrop, scale: 1)
                     .resizable()
                     .scaledToFill()
-                    .saturation(1.1)
+                    .saturation(1.15)
             } else {
-                Color(white: 0.13)
+                Color(white: 0.14)
             }
-            // Darker towards the edges so the text sits in a pool of light.
-            RadialGradient(colors: [.black.opacity(0.38), .black.opacity(0.62)],
-                           center: .center, startRadius: 40, endRadius: 320)
+            Color.black.opacity(0.4)
 
             VStack(spacing: 20) {
-                Capsule()
-                    .fill(accent.opacity(0.45))
-                    .frame(width: 34, height: 1.5)
+                VerseCross(color: accent)
                 Text(verse.text)
                     .font(.system(size: textSize, weight: .regular, design: .serif))
                     .foregroundStyle(.white.opacity(0.94))
@@ -503,6 +501,27 @@ struct VerseFace: View {
             .padding(.horizontal, 46)
             .padding(.vertical, 40)
         }
+    }
+}
+
+/// A thin Latin cross in the verse's gold, with a faint glow.
+private struct VerseCross: View {
+    let color: Color
+    private let height: CGFloat = 32
+    private let width: CGFloat = 20
+    private let line: CGFloat = 2.5
+
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: line / 2)
+                .frame(width: line, height: height)
+            RoundedRectangle(cornerRadius: line / 2)
+                .frame(width: width, height: line)
+                .offset(y: -height * 0.18)
+        }
+        .foregroundStyle(color.opacity(0.9))
+        .shadow(color: color.opacity(0.45), radius: 6)
+        .frame(width: width, height: height)
     }
 }
 
