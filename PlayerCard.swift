@@ -86,6 +86,9 @@ final class LockScreenModel {
     var volume: Double = 0.5
     /// The Up Next queue over the cover: open or not, and the upcoming songs.
     var showsUpNext = false
+    /// The hidden verse is up on a card (`BibleVerses.swift`): like the sheets, a click anywhere
+    /// on the screen outside the cover turns it back (the controller's click catchers).
+    var showsVerse = false
     var upNext: UpNextState = .loading
     /// The playlist or album the queue comes from ("From …"), when the player says.
     var upNextFrom: String?
@@ -314,6 +317,8 @@ enum LockScreenCommand: Equatable {
     case playUpcoming(UpcomingTrack)
     /// Turns the player's shuffle on or off (from the Up Next sheet).
     case setShuffle(Bool)
+    /// The hidden verse turned up (true) or back (false).
+    case setShowsVerse(Bool)
 }
 
 /// What the Up Next sheet can honestly say about what comes next.
@@ -395,16 +400,77 @@ struct LockScreenPlayerView: View {
     private var controlsVisible: Bool { showsControls && !model.hidesControls }
     private var hasOverlay: Bool { model.showsOutputs || model.showsUpNext }
 
+    // Hidden verse (hold the cover 5 s): see `BibleVerses.swift`.
+    @State private var verse: BibleVerse?
+    @State private var flipAngle: Double = 0
+    /// True while the card is turning: the glow and shadow behind the cover are faded out.
+    @State private var isTurning = false
+    @State private var holdProgress: CGFloat = 0
+    @State private var holdTask: Task<Void, Never>?
+    @State private var turnBackTask: Task<Void, Never>?
+    @State private var revealedAt = Date.distantPast
+
+    private func holdChanged(_ pressing: Bool) {
+        holdTask?.cancel()
+        guard pressing, verse == nil, controlsVisible, !hasOverlay else {
+            withAnimation(.easeOut(duration: 0.2)) { holdProgress = 0 }
+            return
+        }
+        // Nothing for the first 1.5 s, so an ordinary click never hints at the secret.
+        holdTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(1.5))
+            guard !Task.isCancelled else { return }
+            withAnimation(.linear(duration: 3.5)) { holdProgress = 1 }
+        }
+    }
+
+    private func revealVerse() {
+        guard verse == nil, controlsVisible, !hasOverlay else { return }
+        holdTask?.cancel()
+        let shown = BibleVerses.random()
+        revealedAt = Date()
+        TrackpadHaptic.tap()
+        verse = shown
+        send(.setShowsVerse(true))
+        isTurning = true
+        withAnimation(.easeOut(duration: 0.2)) { holdProgress = 0 }
+        withAnimation(.spring(duration: 0.95, bounce: 0.18)) {
+            flipAngle = 180
+        } completion: {
+            isTurning = false
+        }
+        turnBackTask?.cancel()
+        turnBackTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(shown.readingTime))
+            guard !Task.isCancelled else { return }
+            turnBack()
+        }
+    }
+
+    private func turnBack() {
+        guard verse != nil, flipAngle != 0 else { return }
+        turnBackTask?.cancel()
+        if model.showsVerse { send(.setShowsVerse(false)) }
+        isTurning = true
+        withAnimation(.spring(duration: 0.85, bounce: 0.12)) {
+            flipAngle = 0
+        } completion: {
+            verse = nil
+            isTurning = false
+        }
+    }
+
     var body: some View {
         VStack(spacing: Self.spacing) {
             artwork
             controlBar
                 // With an overlay open on the cover, a click on the bar (or anywhere else in
                 // the card outside the sheet) just closes it: it falls through to the catcher.
-                .allowsHitTesting(!hasOverlay)
+                // Same while the verse shows: a click outside the cover turns it back.
+                .allowsHitTesting(!hasOverlay && verse == nil)
         }
         .background {
-            if hasOverlay {
+            if hasOverlay || verse != nil {
                 // Not fully clear: macOS lets clicks through pixels it considers transparent,
                 // and at 0.1 % some clicks went to the lock screen instead. ~1 % still reads as
                 // nothing to the eye.
@@ -412,7 +478,8 @@ struct LockScreenPlayerView: View {
                     .frame(width: Self.windowSize.width, height: Self.windowSize.height)
                     .contentShape(Rectangle())
                     .onTapGesture {
-                        if model.showsOutputs { send(.toggleOutputs) }
+                        if verse != nil { turnBack() }
+                        else if model.showsOutputs { send(.toggleOutputs) }
                         else if model.showsUpNext { send(.toggleUpNext) }
                     }
             }
@@ -429,7 +496,15 @@ struct LockScreenPlayerView: View {
         let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
         return ZStack {
             if let assets = model.coverAssets {
-                TransitioningCover(assets: assets)
+                if verse == nil {
+                    TransitioningCover(assets: assets)
+                } else {
+                    // While the card is turned (or turning), a plain picture of the same cover:
+                    // SwiftUI's 3D rotation doesn't reliably reach AppKit-backed views.
+                    Image(decorative: assets.sharpCG, scale: 1)
+                        .resizable()
+                        .scaledToFill()
+                }
             } else {
                 LinearGradient(colors: [Color(white: 0.32), Color(white: 0.16)],
                                startPoint: .topLeading, endPoint: .bottomTrailing)
@@ -440,13 +515,47 @@ struct LockScreenPlayerView: View {
         }
         .frame(width: Self.artworkSize, height: Self.artworkSize)
         .clipShape(shape)
-        .contentShape(shape)
-        .onTapGesture {
-            if controlsVisible && !hasOverlay { send(.toggleUpNext) }
-        }
         .overlay {
             shape.strokeBorder(.white.opacity(0.14), lineWidth: 0.5)
                 .allowsHitTesting(false)
+        }
+        // Hidden verse: hold the cover 5 s and it turns over (`BibleVerses.swift`).
+        .modifier(CardFlip(angle: flipAngle) {
+            if let verse {
+                VerseFace(verse: verse, backdrop: model.coverAssets?.blurredDeep)
+                    .frame(width: Self.artworkSize, height: Self.artworkSize)
+                    .clipShape(shape)
+                    .overlay {
+                        shape.strokeBorder(.white.opacity(0.14), lineWidth: 0.5)
+                    }
+            }
+        })
+        // A faint line that runs round the edge during the last seconds of the hold.
+        .overlay {
+            shape.inset(by: 1.5)
+                .trim(from: 0, to: holdProgress)
+                .stroke(.white.opacity(0.6), style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+                .opacity(holdProgress > 0 ? 1 : 0)
+                .allowsHitTesting(false)
+        }
+        .contentShape(shape)
+        .onTapGesture {
+            // The click that ends the 5-s hold isn't a tap.
+            guard Date().timeIntervalSince(revealedAt) > 0.5 else { return }
+            if verse != nil { turnBack() }
+            else if controlsVisible && !hasOverlay { send(.toggleUpNext) }
+        }
+        .onLongPressGesture(minimumDuration: 5, maximumDistance: 20) {
+            revealVerse()
+        } onPressingChanged: { pressing in
+            holdChanged(pressing)
+        }
+        .onChange(of: controlsVisible) { _, visible in
+            if !visible, verse != nil { turnBack() }
+        }
+        // A click outside the card (the controller's full-screen catchers) closes it.
+        .onChange(of: model.showsVerse) { _, shows in
+            if !shows, verse != nil { turnBack() }
         }
         // Overlays (Audio outputs + volume, or Up Next) sit on the blurred cover: a real menu
         // would open on a window level that the lock screen covers.
@@ -481,6 +590,8 @@ struct LockScreenPlayerView: View {
         // Shadows sit on a static opaque shape behind the cover so Core Animation never
         // re-rasterises the shadow alpha mask during cover transitions.
         .background {
+            // Hidden while the card turns: the glow and the opaque shadow square behind the cover
+            // don't turn with it, and would show beside the narrowing cover.
             ZStack {
                 if let glow = (model.isRed ? model.coverAssets?.redGlow : nil)
                     ?? (model.isGolden ? model.coverAssets?.goldGlow : nil) ?? model.glow {
@@ -499,6 +610,8 @@ struct LockScreenPlayerView: View {
                             y: model.isPlaying ? 18 : 10)
                     .allowsHitTesting(false)
             }
+            .opacity(isTurning ? 0 : 1)
+            .animation(.easeInOut(duration: 0.25), value: isTurning)
         }
         // Like Music's own player: the cover sits back a little while paused.
         .scaleEffect(model.isPlaying ? 1 : 0.9)

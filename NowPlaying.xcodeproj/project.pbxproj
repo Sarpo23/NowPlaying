@@ -18,6 +18,7 @@
 		3AFF00402FC5088B00F8C5AB /* LatinGrammy.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3AFF00412FC5088B00F8C5AB /* LatinGrammy.swift */; };
 		3AFF00122FC5088B00F8C5AB /* ScreenSaverBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3AFF00132FC5088B00F8C5AB /* ScreenSaverBridge.swift */; };
 		3AFF00142FC5088B00F8C5AB /* PlayerCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3AFF00152FC5088B00F8C5AB /* PlayerCard.swift */; };
+		3AFF00502FC5088B00F8C5AB /* BibleVerses.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3AFF00512FC5088B00F8C5AB /* BibleVerses.swift */; };
 		3AFF00032FC5088B00F8C5AB /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3AFF00042FC5088B00F8C5AB /* SettingsView.swift */; };
 		3AFF00302FC5088B00F8C5AB /* AppUpdater.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3AFF00312FC5088B00F8C5AB /* AppUpdater.swift */; };
 		3AFF00162FC5088B00F8C5AB /* WidgetFace.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3AFF00172FC5088B00F8C5AB /* WidgetFace.swift */; };
@@ -58,6 +59,7 @@
 		3AFF00412FC5088B00F8C5AB /* LatinGrammy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LatinGrammy.swift; sourceTree = "<group>"; };
 		3AFF00132FC5088B00F8C5AB /* ScreenSaverBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScreenSaverBridge.swift; sourceTree = "<group>"; };
 		3AFF00152FC5088B00F8C5AB /* PlayerCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerCard.swift; sourceTree = "<group>"; };
+		3AFF00512FC5088B00F8C5AB /* BibleVerses.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BibleVerses.swift; sourceTree = "<group>"; };
 		3AFF00042FC5088B00F8C5AB /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
 		3AFF00312FC5088B00F8C5AB /* AppUpdater.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppUpdater.swift; sourceTree = "<group>"; };
 		3AFF00172FC5088B00F8C5AB /* WidgetFace.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WidgetFace.swift; sourceTree = "<group>"; };
@@ -121,6 +123,7 @@
 				3AFF00112FC5088B00F8C5AB /* LockScreenPlayer.swift */,
 				3AFF00412FC5088B00F8C5AB /* LatinGrammy.swift */,
 				3AFF00152FC5088B00F8C5AB /* PlayerCard.swift */,
+				3AFF00512FC5088B00F8C5AB /* BibleVerses.swift */,
 				3AFF00132FC5088B00F8C5AB /* ScreenSaverBridge.swift */,
 				3AFF00042FC5088B00F8C5AB /* SettingsView.swift */,
 				3AFF00312FC5088B00F8C5AB /* AppUpdater.swift */,
@@ -304,6 +307,7 @@
 				3AFF00102FC5088B00F8C5AB /* LockScreenPlayer.swift in Sources */,
 				3AFF00402FC5088B00F8C5AB /* LatinGrammy.swift in Sources */,
 				3AFF00142FC5088B00F8C5AB /* PlayerCard.swift in Sources */,
+				3AFF00502FC5088B00F8C5AB /* BibleVerses.swift in Sources */,
 				3AFF00122FC5088B00F8C5AB /* ScreenSaverBridge.swift in Sources */,
 				3AFF00162FC5088B00F8C5AB /* WidgetFace.swift in Sources */,
 			);
@@ -467,7 +471,7 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 1.0.1;
+				MARKETING_VERSION = 1.0.2;
 				PRODUCT_BUNDLE_IDENTIFIER = samuel.NowPlaying;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				REGISTER_APP_GROUPS = YES;
@@ -503,7 +507,7 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 1.0.1;
+				MARKETING_VERSION = 1.0.2;
 				PRODUCT_BUNDLE_IDENTIFIER = samuel.NowPlaying;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				REGISTER_APP_GROUPS = YES;
@@ -539,7 +543,7 @@
 					"@executable_path/../../../../Frameworks",
 				);
 				MACOSX_DEPLOYMENT_TARGET = 26.5;
-				MARKETING_VERSION = 1.0.1;
+				MARKETING_VERSION = 1.0.2;
 				PRODUCT_BUNDLE_IDENTIFIER = samuel.NowPlaying.NowPlayingWidget;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				REGISTER_APP_GROUPS = YES;
@@ -574,7 +578,7 @@
 					"@executable_path/../../../../Frameworks",
 				);
 				MACOSX_DEPLOYMENT_TARGET = 26.5;
-				MARKETING_VERSION = 1.0.1;
+				MARKETING_VERSION = 1.0.2;
 				PRODUCT_BUNDLE_IDENTIFIER = samuel.NowPlaying.NowPlayingWidget;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				REGISTER_APP_GROUPS = YES;

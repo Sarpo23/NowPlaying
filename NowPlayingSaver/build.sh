@@ -25,7 +25,7 @@ xcrun swiftc -O -parse-as-library -module-name NowPlayingSaver \
     -Xlinker -bundle \
     -framework ScreenSaver -framework SwiftUI \
     -o "$OUT/Contents/MacOS/NowPlayingSaver" \
-    NowPlayingSaverView.swift ../PlayerCard.swift
+    NowPlayingSaverView.swift ../PlayerCard.swift ../BibleVerses.swift
 
 # Ad-hoc is enough: the screen-saver host loads plug-ins without library validation.
 codesign --force --sign - "$OUT"
