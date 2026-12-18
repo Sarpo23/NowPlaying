@@ -78,6 +78,9 @@ final class LockScreenModel {
     var volume: Double = 0.5
     /// The Up Next queue over the cover: open or not, and the upcoming songs.
     var showsUpNext = false
+    /// The hidden verse is up on a card (`BibleVerses.swift`): like the sheets, a click anywhere
+    /// on the screen outside the cover turns it back (the controller's click catchers).
+    var showsVerse = false
     var upNext: UpNextState = .loading
     /// The playlist or album the queue comes from ("From …"), when the player says.
     var upNextFrom: String?
@@ -298,6 +301,8 @@ enum LockScreenCommand: Equatable {
     case playUpcoming(UpcomingTrack)
     /// Turns the player's shuffle on or off (from the Up Next sheet).
     case setShuffle(Bool)
+    /// The hidden verse turned up (true) or back (false).
+    case setShowsVerse(Bool)
 }
 
 /// What the Up Next sheet can honestly say about what comes next.
@@ -410,6 +415,7 @@ struct LockScreenPlayerView: View {
         revealedAt = Date()
         TrackpadHaptic.tap()
         verse = shown
+        send(.setShowsVerse(true))
         isTurning = true
         withAnimation(.easeOut(duration: 0.2)) { holdProgress = 0 }
         withAnimation(.spring(duration: 0.95, bounce: 0.18)) {
@@ -428,6 +434,7 @@ struct LockScreenPlayerView: View {
     private func turnBack() {
         guard verse != nil, flipAngle != 0 else { return }
         turnBackTask?.cancel()
+        if model.showsVerse { send(.setShowsVerse(false)) }
         isTurning = true
         withAnimation(.spring(duration: 0.85, bounce: 0.12)) {
             flipAngle = 0
@@ -443,10 +450,11 @@ struct LockScreenPlayerView: View {
             controlBar
                 // With an overlay open on the cover, a click on the bar (or anywhere else in
                 // the card outside the sheet) just closes it: it falls through to the catcher.
-                .allowsHitTesting(!hasOverlay)
+                // Same while the verse shows: a click outside the cover turns it back.
+                .allowsHitTesting(!hasOverlay && verse == nil)
         }
         .background {
-            if hasOverlay {
+            if hasOverlay || verse != nil {
                 // Not fully clear: macOS lets clicks through pixels it considers transparent,
                 // and at 0.1 % some clicks went to the lock screen instead. ~1 % still reads as
                 // nothing to the eye.
@@ -454,7 +462,8 @@ struct LockScreenPlayerView: View {
                     .frame(width: Self.windowSize.width, height: Self.windowSize.height)
                     .contentShape(Rectangle())
                     .onTapGesture {
-                        if model.showsOutputs { send(.toggleOutputs) }
+                        if verse != nil { turnBack() }
+                        else if model.showsOutputs { send(.toggleOutputs) }
                         else if model.showsUpNext { send(.toggleUpNext) }
                     }
             }
@@ -527,6 +536,10 @@ struct LockScreenPlayerView: View {
         }
         .onChange(of: controlsVisible) { _, visible in
             if !visible, verse != nil { turnBack() }
+        }
+        // A click outside the card (the controller's full-screen catchers) closes it.
+        .onChange(of: model.showsVerse) { _, shows in
+            if !shows, verse != nil { turnBack() }
         }
         // Overlays (Audio outputs + volume, or Up Next) sit on the blurred cover: a real menu
         // would open on a window level that the lock screen covers.

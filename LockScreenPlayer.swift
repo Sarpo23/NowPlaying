@@ -676,6 +676,9 @@ final class LockScreenPlayer {
             refreshProgressSoon()
         case .setShuffle(let on):
             setShuffle(on)
+        case .setShowsVerse(let shows):
+            if model.showsVerse != shows { model.showsVerse = shows }
+            syncOverlayCatchers()
         }
     }
 
@@ -764,11 +767,12 @@ final class LockScreenPlayer {
     private func closeOverlays() {
         if model.showsOutputs { model.showsOutputs = false }
         if model.showsUpNext { model.showsUpNext = false }
+        if model.showsVerse { model.showsVerse = false }
         syncOverlayCatchers()
     }
 
     private func syncOverlayCatchers() {
-        let shows = model.showsOutputs || model.showsUpNext
+        let shows = model.showsOutputs || model.showsUpNext || model.showsVerse
         if shows, outputCatchers.isEmpty, !panels.isEmpty {
             for screen in NSScreen.screens {
                 let catcher = NSPanel(contentRect: screen.frame, styleMask: [.borderless, .nonactivatingPanel],
@@ -833,6 +837,7 @@ final class LockScreenPlayer {
                 model.isShown = false
                 model.showsOutputs = false
                 model.showsUpNext = false
+                model.showsVerse = false
                 if saverStartedAt == nil { model.hidesControls = false }
             }
         }
@@ -958,6 +963,7 @@ final class LockScreenPlayer {
                     self.model.isShown = false
                     self.model.showsOutputs = false
                     self.model.showsUpNext = false
+                    self.model.showsVerse = false
                     if self.saverStartedAt == nil { self.model.hidesControls = false }
                 }
             }
