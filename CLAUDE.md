@@ -19,7 +19,7 @@ open /Applications/NowPlaying.app; pkill -x NowPlayingWidgetExtension   # widget
 
 - **Never install the Debug build**: it depends on Xcode's debug dylib and won't open from /Applications.
 - **Screen saver** is not an Xcode target for development: `./NowPlayingSaver/build.sh` compiles
-  `NowPlayingSaverView.swift + PlayerCard.swift` with swiftc, ad-hoc signs, installs to
+  `NowPlayingSaverView.swift + PlayerCard.swift + BibleVerses.swift` with swiftc, ad-hoc signs, installs to
   `~/Library/Screen Savers/`. Then `pkill -f legacyScreenSaver` so the next start loads it.
   (Xcode also embeds a copy in the app for the Settings "Install screen saver" button.)
 - **Signing**: manual, no provisioning profile, app group `88C626N4HN.samuel.NowPlaying`
@@ -34,6 +34,7 @@ open /Applications/NowPlaying.app; pkill -x NowPlayingWidgetExtension   # widget
 | `MusicPoller.swift` | Reads Music/Spotify via AppleScript (+ change notifications), artwork, idle logic (`idleAfter`, `pausedSince`), sends commands (`perform`), `claimMediaKeys()`. Writes the widget's shared state. |
 | `LockScreenPlayer.swift` | Lock-screen card (one `NSPanel` per display, moved onto a SkyLight space at absolute level **400**), when it shows (see rules below), and `LockScreenWallpaper` (cover-as-wallpaper swap). |
 | `ScreenSaverBridge.swift` | Writes `~/Library/Application Support/NowPlaying/ScreenSaver/state.json` + the current cover for the saver; syncs the idle cover wall (`history/`, `played/`). |
+| `BibleVerses.swift` | Hidden verse behind the cover + `TrackpadHaptic` (see below). Shared by app and saver. |
 | `PlayerCard.swift` | **Shared by app and saver**: `LockScreenModel`, `LockScreenPlayerView` (the card), `CoverBackdrop` (blurred colour field + vignette/grain), `CoverGlow`, `CoverTransitionView` (the "focus pull" cover change). |
 | `NowPlayingSaver/NowPlayingSaverView.swift` | The screen saver: backdrop (`SaverBackdropView`), idle cover wall (`CoverWallView`), card. |
 | `WidgetFace.swift` | **Shared by app and widget**: the widget's look (small/medium/large); Settings shows the same view as preview. |
@@ -107,6 +108,17 @@ wants the glow gone then. The backdrop sits on a widget-sized `Color.clear` so t
 matches the widget (otherwise it came out thinner at the top and bottom). Spotify can't tell liked songs. The branch
 `latin-grammy-gold` (a gift version for the user's cousin; never merge it into main) adds Latin
 Grammy winners (`LatinGrammy.swift`) and a trophy (`showsTrophy`, key `trackTrophy`).
+
+## Hidden Bible verse (added 18 Dec)
+
+`BibleVerses.swift` (compiled into the app **and** the saver via `build.sh`): holding the lock-screen
+cover **5 s** turns it over like a card (`CardFlip`) and shows a random verse (`VerseFace`, 129 verses,
+no repeat twice in a row). Spanish RVR1960 if Spanish is anywhere in the Mac's languages (the user's Mac
+is English first, Spanish second, and wants Spanish), else KJV. **Always gold** (the user's choice, starred
+or not). A faint ring runs round the edge from 1.5 s; turns back after 10–24 s or on a tap. While turned,
+the cover is a static `Image` (3D rotation doesn't reach `TransitioningCover`'s NSView) and the glow/shadow
+fade out. Haptic: `TrackpadHaptic` drives the motor via private MultitouchSupport because the user keeps
+"Force Click and haptic feedback" OFF (then `NSHapticFeedbackManager` does nothing).
 
 ## Things the user explicitly does NOT want
 
